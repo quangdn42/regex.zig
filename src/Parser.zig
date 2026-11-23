@@ -756,10 +756,11 @@ fn parseClassPerl(c: u8) ?Class.Perl {
 }
 
 fn parseLiteral(p: *Parser, first_byte: u8) !Ast.Literal {
+    // Most pattern bytes are ASCII, which needs no UTF-8 decoding.
+    if (std.ascii.isAscii(first_byte)) return .verbatim(first_byte);
     const len = std_unicode.utf8ByteSequenceLength(first_byte) catch
         return p.err(.utf8_codepoint_invalid);
-
-    if (len == 1) return .verbatim(first_byte);
+    assert(len > 1);
 
     const start = p.offset - 1;
     const end = start + len;
