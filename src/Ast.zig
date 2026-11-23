@@ -1,5 +1,6 @@
 const std = @import("std");
 const CaptureInfo = @import("CaptureInfo.zig");
+const assert = std.debug.assert;
 
 const Ast = @This();
 
@@ -32,6 +33,12 @@ pub const Node = union(enum) {
     assertion: Assertion,
 
     pub const Index = u32;
+
+    comptime {
+        // Nodes are stored in a flat array; keep them small. A wider
+        // `CaptureInfo.Index` is the usual way to break this.
+        assert(@sizeOf(Node) <= 16);
+    }
 };
 
 pub const Literal = union(enum) {
@@ -70,7 +77,7 @@ pub const Literal = union(enum) {
 
     pub fn char(self: @This()) u21 {
         return switch (self) {
-            .c_style => |c| @intFromEnum(c),
+            .c_style => |c| @backingInt(c),
             .hex => |hex| switch (hex) {
                 .x => |byte_value| byte_value,
                 .x_brace => |cp| cp,
@@ -83,7 +90,7 @@ pub const Literal = union(enum) {
         return switch (self) {
             .verbatim => |cp| if (cp <= 0x7F) @intCast(cp) else null,
             .escaped => |byte_value| byte_value,
-            .c_style => |byte_value| @intFromEnum(byte_value),
+            .c_style => |byte_value| @backingInt(byte_value),
             .hex => |hex| switch (hex) {
                 .x => |byte_value| byte_value,
                 .x_brace => null,
@@ -162,7 +169,7 @@ pub const Group = struct {
 
     pub const Kind = union(enum) {
         /// Capturing group without a name.
-        numbered: u16,
+        numbered: CaptureInfo.Index,
         /// Capturing group with a name.
         named: Named,
         /// Non-capturing group with optional inline flags, e.g. `(?:re)` or `(?im:re)`.
@@ -171,7 +178,7 @@ pub const Group = struct {
 
     pub const Named = struct {
         /// User-visible capture index. Group 0 is the full match.
-        index: u16,
+        index: CaptureInfo.Index,
         /// True when this capture used the `(?P<name>re)` spelling instead of `(?<name>re)`.
         p_prefix: bool,
 
@@ -398,18 +405,10 @@ fn formatLiteral(writer: *std.Io.Writer, lit: Literal) !void {
     switch (lit) {
         .verbatim => |c| try writer.printUnicodeCodepoint(c),
         .escaped => |c| try writer.print("\\{c}", .{c}),
-        .c_style => |c| try writer.printAsciiChar(@intFromEnum(c), .{}),
+        .c_style => |c| try writer.printAsciiChar(@backingInt(c), .{}),
         .hex => |h| switch (h) {
             .x => |byte_value| try writer.print("\\x{x:0>2}", .{byte_value}),
             .x_brace => |cp| try writer.print("\\x{{{x}}}", .{cp}),
         },
     }
-}
-
-test "maximum Node size" {
-    const expected = 2 * @sizeOf(usize);
-    std.testing.expect(@sizeOf(Node) <= expected) catch {
-        std.debug.print("Expected Node size = {d}, got {d}\n", .{ expected, @sizeOf(Node) });
-        return error.TestUnexpectedResult;
-    };
 }

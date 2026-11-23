@@ -249,9 +249,12 @@ const GroupKind = union(enum) {
 
 fn parseGroupKind(p: *Parser, open_paren: Span) !GroupKind {
     assert(p.prev() == '(');
-    if (!p.eatIf('?')) return .{ .group = .{
-        .numbered = try p.capture_info.addUnnamedCapture(),
-    } };
+    if (!p.eatIf('?')) {
+        if (p.capture_info.count == CaptureInfo.max_count) {
+            return p.errAt(.group_count_exceeded, open_paren);
+        }
+        return .{ .group = .{ .numbered = try p.capture_info.addUnnamedCapture() } };
+    }
 
     const quest_span = p.prevSpan();
 
@@ -265,7 +268,7 @@ fn parseGroupKind(p: *Parser, open_paren: Span) !GroupKind {
             // (?P>name) recursive call to named group
             if (c != '<') return p.errCurrent(.unsupported_feature);
             _ = p.eat();
-            return p.parseNamedGroup(true);
+            return p.parseNamedGroup(open_paren, true);
         },
         '<' => {
             _ = p.eat();
@@ -274,7 +277,7 @@ fn parseGroupKind(p: *Parser, open_paren: Span) !GroupKind {
             // (?<=re) after text matching re
             // (?<!re) after text not matching
             if (c == '=' or c == '!') return p.errCurrent(.unsupported_feature);
-            return p.parseNamedGroup(false);
+            return p.parseNamedGroup(open_paren, false);
         },
         // unsupported (?'name') named capturing
         '\'' => return p.errCurrent(.unsupported_feature),
@@ -299,7 +302,7 @@ fn parseGroupKind(p: *Parser, open_paren: Span) !GroupKind {
     }
 }
 
-fn parseNamedGroup(p: *Parser, p_prefix: bool) !GroupKind {
+fn parseNamedGroup(p: *Parser, open_paren: Span, p_prefix: bool) !GroupKind {
     assert(p.prev() == '<');
     const name_start = p.offset;
     const name_end = b: while (p.eat()) |c| {
@@ -315,6 +318,9 @@ fn parseNamedGroup(p: *Parser, p_prefix: bool) !GroupKind {
 
     const capture_name = p.pattern[name_start..name_end];
     const name_span: Span = .{ .start = name_start, .end = name_end };
+    if (p.capture_info.count == CaptureInfo.max_count) {
+        return p.errAt(.group_count_exceeded, open_paren);
+    }
     const result = try p.capture_info.addNamedCapture(capture_name, name_span);
     switch (result) {
         .added => |index| {

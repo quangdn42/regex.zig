@@ -213,6 +213,15 @@ pub fn main() !void {
 }
 ```
 
+Compile limits guard against patterns that would be costly to compile. A pattern
+over a limit fails with `error.Parse` or `error.Compile`, and `.diag` reports the
+details:
+
+- `.limits.max_repeat` (default 1000): largest counted repetition bound, such as `a{1000}`
+- `.limits.max_states` (default: compiler limit): most NFA states in the compiled program
+
+Patterns are also limited to 2^16 - 2 capturing groups.
+
 ## Documentation
 
 See:

@@ -19,6 +19,7 @@ pub const Diagnostics = union(enum) {
         flag_duplicated,
         flag_unsupported,
         group_close_unexpected,
+        group_count_exceeded,
         group_name_duplicated,
         group_name_invalid,
         group_name_not_closed,

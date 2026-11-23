@@ -1,5 +1,6 @@
 const std = @import("std");
 const Captures = @import("types.zig").Captures;
+const CaptureInfo = @import("CaptureInfo.zig");
 
 /// Controls whether replacement text is expanded as a template or inserted literally.
 pub const Replacer = union(enum) {
@@ -76,26 +77,24 @@ fn isValid(c: u8) bool {
     };
 }
 
-fn parseUint(input: []const u8) error{ InvalidCharacter, Overflow }!u16 {
+fn parseUint(input: []const u8) error{ InvalidCharacter, Overflow }!CaptureInfo.Index {
     if (input.len == 0 or (input.len > 1 and input[0] == '0')) {
         return error.InvalidCharacter;
     }
 
-    var number: u16 = 0;
-    var overflowed = false;
+    // `number` stays at most `maxInt(CaptureInfo.Index) * 10 + 9` and cannot overflow a u32.
+    var number: u32 = 0;
     for (input) |c| {
         if (!std.ascii.isDigit(c)) return error.InvalidCharacter;
-        if (overflowed) continue; // continue in case there is invalid character afterwards
-
-        const digit: u16 = c - '0';
-        if (number > (std.math.maxInt(u16) - digit) / 10) {
-            overflowed = true;
-        } else {
-            number = number * 10 + digit;
+        if (number > std.math.maxInt(CaptureInfo.Index)) {
+            // Stop accumulating but keep scanning: a later non-digit returns
+            // `InvalidCharacter`, meaning `input` is not a number but a name.
+            continue;
         }
+        number = number * 10 + (c - '0');
     }
-    if (overflowed) return error.Overflow;
-    return number;
+    if (number > std.math.maxInt(CaptureInfo.Index)) return error.Overflow;
+    return @intCast(number);
 }
 
 const testing = std.testing;
@@ -144,7 +143,7 @@ test "parseRef" {
 }
 
 test "parseUint" {
-    const valid = [_]struct { input: []const u8, expected: u16 }{
+    const valid = [_]struct { input: []const u8, expected: CaptureInfo.Index }{
         .{ .input = "0", .expected = 0 },
         .{ .input = "1", .expected = 1 },
         .{ .input = "10", .expected = 10 },

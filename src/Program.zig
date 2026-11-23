@@ -168,3 +168,8 @@ pub fn dump(prog: Program, w: *std.Io.Writer) !void {
 const std = @import("std");
 
 const CaptureInfo = @import("CaptureInfo.zig");
+
+comptime {
+    // Capture states store slots 2k and 2k + 1 for capture k.
+    std.debug.assert(2 * @as(u64, CaptureInfo.max_count) <= std.math.maxInt(Index));
+}

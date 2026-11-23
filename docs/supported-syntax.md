@@ -41,8 +41,8 @@ x{n,}?         «n» or more «x», prefer fewer
 x{n}?          exactly «n» «x»
 
 Implementation note:
-counted repetition bounds above 1000 are rejected by default.
-`Options.limits.max_repeat` can change that limit.
+counted repetition bounds above 1000 are rejected by default
+(`repeat_size_invalid`). `Options.limits.max_repeat` can change that limit.
 
 Possessive repetitions:
 x*+            zero or more «x», possessive                    NOT SUPPORTED
@@ -71,6 +71,9 @@ Grouping:
 (?P>name)      recursive call to named group                   NOT SUPPORTED
 \1             numeric backreference                           NOT SUPPORTED
 \k<name>       named backreference                             NOT SUPPORTED
+
+Implementation note:
+at most 2^16 - 2 capturing groups are allowed (`group_count_exceeded`).
 
 Flags:
 i              case-insensitive (ASCII in byte mode; Unicode simple folding with u)

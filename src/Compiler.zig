@@ -159,6 +159,8 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
                     return c.compileNode(ast, gr.node);
                 },
             };
+            assert(capture_index > 0);
+            assert(capture_index < ast.capture_info.count);
             const before: SyntaxFlags = c.flags;
             defer c.flags = before;
             const slot_2k = @as(u32, capture_index) * 2;
@@ -674,11 +676,11 @@ const PatchList = struct {
         }
 
         fn toId(self: Ptr) StateId {
-            return (@as(StateId, self.payload) << 2) | @intFromEnum(self.target);
+            return (@as(StateId, self.payload) << 2) | @backingInt(self.target);
         }
 
         fn fromId(id: StateId) Ptr {
-            return .{ .payload = @truncate(id >> 2), .target = @enumFromInt(id & 0b11) };
+            return .{ .payload = @truncate(id >> 2), .target = @fromBackingInt(@intCast(id & 0b11)) };
         }
 
         fn isZero(self: Ptr) bool {
