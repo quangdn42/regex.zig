@@ -341,7 +341,7 @@ fn parseFlags(p: *Parser) !Ast.Flags {
             'i', 'm', 's', 'U', 'u', '-' => {
                 _ = p.eat();
                 const flag = parseFlag(c);
-                const i = @intFromEnum(flag);
+                const i = @backingInt(flag);
                 if (flag_spans[i]) |span| {
                     if (flag == .disable_op) {
                         return p.errWithAuxAt(.flag_disable_op_duplicated, p.prevSpan(), span);
@@ -423,14 +423,18 @@ fn parseDecimal(p: *Parser) !struct { value: u16, span: Span } {
     }
     if (pos == p.offset) return p.errCurrent(.repeat_count_empty);
 
-    var val: u16 = 0;
+    // `val` is at most `max_repeat` (a u16) before each digit, and `val * 10 + c`
+    // can exceed maxInt(u16) before the check below.
+    var val: u32 = 0;
     for (p.pattern[p.offset..pos]) |c| {
         val = val * 10 + c - '0';
-        if (val > p.options.max_repeat) return p.errAt(.repeat_size_invalid, .{ .start = p.offset, .end = pos });
+        if (val > p.options.max_repeat) {
+            return p.errAt(.repeat_size_invalid, .{ .start = p.offset, .end = pos });
+        }
     }
     const span: Span = .{ .start = p.offset, .end = pos };
     p.offset = pos;
-    return .{ .value = val, .span = span };
+    return .{ .value = @intCast(val), .span = span };
 }
 
 fn parseClassItem(p: *Parser, c: u8) !Class.Item {
