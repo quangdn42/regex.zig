@@ -83,41 +83,164 @@ pub fn parse(p: *Parser) Error!Ast {
         p.capture_info.deinit();
         p.arena.deinit();
     }
-    var concat = p.newConcat();
-    const a = p.arena.allocator();
+    const capacity: Capacity = .init(p.pattern);
+    try p.reserve(capacity);
 
+    var concat = p.newConcat();
     while (p.eat()) |c| {
         switch (c) {
             '(' => concat = try p.pushGroup(concat),
             ')' => concat = try p.popGroup(concat),
-            '|' => concat = try p.pushAlt(concat),
+            '|' => concat = p.pushAlt(concat),
             '*' => try p.parseRepetition(concat, .star),
             '+' => try p.parseRepetition(concat, .plus),
             '?' => try p.parseRepetition(concat, .question),
             '{' => try p.parseRepetition(concat, .range),
-            '[' => try p.concat.append(a, try p.addNode(try p.parseClass())),
-            '\\' => try p.concat.append(a, try p.addNode(try p.parseEscape())),
-            '.' => try p.concat.append(a, try p.addNode(.dot)),
-            '^' => try p.concat.append(a, try p.addNode(.{ .assertion = .start_line_or_text })),
-            '$' => try p.concat.append(a, try p.addNode(.{ .assertion = .end_line_or_text })),
-            else => try p.concat.append(a, try p.addNode(.{ .literal = try p.parseLiteral(c) })),
+            '[' => p.appendLeaf(try p.parseClass()),
+            '\\' => p.appendLeaf(try p.parseEscape()),
+            '.' => p.appendLeaf(.dot),
+            '^' => p.appendLeaf(.{ .assertion = .start_line_or_text }),
+            '$' => p.appendLeaf(.{ .assertion = .end_line_or_text }),
+            else => p.appendLeaf(.{ .literal = try p.parseLiteral(c) }),
         }
     } else try p.popGroupAtEnd(concat);
 
+    p.assertReserved(capacity);
+    assert(p.stack.items.len == 0);
+    assert(p.concat.items.len == 0);
+    assert(p.alt.items.len == 0);
+    assert(p.indices.items.len < p.nodes.items.len);
+
+    // The arena owns the lists, so the AST takes their items as they are.
     return .{
-        .nodes = try p.nodes.toOwnedSlice(a),
-        .indices = try p.indices.toOwnedSlice(a),
-        .class_items = try p.class_items.toOwnedSlice(a),
+        .nodes = p.nodes.items,
+        .indices = p.indices.items,
+        .class_items = p.class_items.items,
         .capture_info = try p.capture_info.finalize(),
         .arena = p.arena,
     };
 }
 
+/// Upper bounds on each list while parsing `pattern`. The goal is for `parse` to reserve
+/// them up front, and append to with `appendAssumeCapacity` to avoid allocation mid-parse.
+///
+/// Count leaves L, repetitions R, flag groups F (`(?i)`), groups G, `|` operators B
+/// and alternation nodes A. Leaves, repetitions and `|` take at least one byte each,
+/// groups two and flag groups four, so L + R + 4F + 2G + B <= len. The `opens` and
+/// `bars` byte counts bound G and B.
+const Capacity = struct {
+    /// L + R + F + G, plus a concat per `|`, `)` and the end (B + G + 1), plus A, where
+    /// A <= min(bars, opens + 1): at most len + 1 + A. Reached by `(|)(|)...(|)|`.
+    nodes: usize,
+    /// Each node but the root is a child once, and groups and repetitions hold theirs
+    /// directly: nodes - 1 - G - R <= len + 1. Reached by `|`.
+    indices: usize,
+    /// Each pending item has a byte of its own: len. Reached by `aaa`.
+    concat: usize,
+    /// Each pending branch ends at its own `|`, plus the last one: bars + 1.
+    alt: usize,
+    /// A frame per open group, plus at most one alternation frame above each and one at
+    /// the bottom: opens + min(bars, opens + 1). Reached by `|(|(`.
+    stack: usize,
+    /// Each class item takes a byte of its own after its class's `[`, so after the first
+    /// `[`: len - first `[` - 1, or 0 without one. Reached by `[aaa` before its error.
+    class_items: usize,
+
+    /// Every bound is at most 2 * pattern.len + 1, which fits in `usize` because of
+    /// `max_pattern_len`.
+    fn init(pattern: []const u8) Capacity {
+        assert(pattern.len <= max_pattern_len);
+        var opens: usize = 0;
+        var bars: usize = 0;
+        for (pattern) |c| {
+            opens += if (c == '(') 1 else 0;
+            bars += if (c == '|') 1 else 0;
+        }
+
+        const alts = @min(bars, opens + 1);
+        const len = pattern.len;
+        const capacity: Capacity = .{
+            .nodes = len + 1 + alts,
+            .indices = len + 1,
+            .concat = len,
+            .alt = bars + 1,
+            .stack = opens + alts,
+            .class_items = if (std.mem.findScalar(u8, pattern, '[')) |open| len - open - 1 else 0,
+        };
+        assert(capacity.indices <= capacity.nodes);
+        assert(capacity.alt <= capacity.indices);
+        assert(capacity.stack <= capacity.concat);
+        assert(capacity.class_items < capacity.indices);
+        return capacity;
+    }
+
+    /// The size of the buffer that `capacity` requires.
+    fn bufferLen(capacity: Capacity) usize {
+        // Per len + 1 pattern bytes, the bounds allow at most one frame, two nodes, one
+        // class item and one entry in each of the three index lists. So the buffer is at
+        // most `per_byte * (len + 1)` bytes, and `max_pattern_len` keeps that in `u32`.
+        const per_byte = @sizeOf(Frame) +
+            2 * @sizeOf(Node) +
+            @sizeOf(Class.Item) +
+            3 * @sizeOf(Node.Index);
+        comptime assert((max_pattern_len + 1) * per_byte <= std.math.maxInt(u32));
+
+        const index_count = capacity.indices + capacity.concat + capacity.alt;
+        return capacity.stack * @sizeOf(Frame) +
+            capacity.nodes * @sizeOf(Node) +
+            capacity.class_items * @sizeOf(Class.Item) +
+            index_count * @sizeOf(Node.Index);
+    }
+};
+
+/// Reserves every list in `capacity` in one arena allocation. The lists are laid out
+/// in order of decreasing alignment, so each one starts aligned without padding.
+fn reserve(p: *Parser, capacity: Capacity) Allocator.Error!void {
+    comptime assert(@alignOf(Frame) >= @alignOf(Node));
+    comptime assert(@alignOf(Node) >= @alignOf(Class.Item));
+    comptime assert(@alignOf(Class.Item) >= @alignOf(Node.Index));
+
+    const buffer = try p.arena.allocator().alignedAlloc(u8, .of(Frame), capacity.bufferLen());
+
+    var rest: []u8 = buffer;
+    p.stack = .initBuffer(carve(Frame, &rest, capacity.stack));
+    p.nodes = .initBuffer(carve(Node, &rest, capacity.nodes));
+    p.class_items = .initBuffer(carve(Class.Item, &rest, capacity.class_items));
+    p.indices = .initBuffer(carve(Node.Index, &rest, capacity.indices));
+    p.concat = .initBuffer(carve(Node.Index, &rest, capacity.concat));
+    p.alt = .initBuffer(carve(Node.Index, &rest, capacity.alt));
+    assert(rest.len == 0);
+    p.assertReserved(capacity);
+}
+
+/// Asserts that every list has exactly the capacity that `reserve` gave it.
+/// At the end of a parse, this shows that no code grew lists out of their bounds.
+fn assertReserved(p: *const Parser, capacity: Capacity) void {
+    assert(p.stack.capacity == capacity.stack);
+    assert(p.nodes.capacity == capacity.nodes);
+    assert(p.class_items.capacity == capacity.class_items);
+    assert(p.indices.capacity == capacity.indices);
+    assert(p.concat.capacity == capacity.concat);
+    assert(p.alt.capacity == capacity.alt);
+}
+
+/// Splits the first `count` items of type `T` off the front of `rest`.
+fn carve(comptime T: type, rest: *[]u8, count: usize) []T {
+    const bytes = rest.*[0 .. count * @sizeOf(T)];
+    rest.* = rest.*[bytes.len..];
+    return @alignCast(std.mem.bytesAsSlice(T, bytes));
+}
+
 // --- parser state manipulations ---
 
-fn addNode(p: *Parser, node: Node) !Node.Index {
-    try p.nodes.append(p.arena.allocator(), node);
+fn addNode(p: *Parser, node: Node) Node.Index {
+    p.nodes.appendAssumeCapacity(node);
     return @intCast(p.nodes.items.len - 1);
+}
+
+/// Adds a node that has no children to the current concat.
+fn appendLeaf(p: *Parser, node: Node) void {
+    p.concat.appendAssumeCapacity(p.addNode(node));
 }
 
 fn newConcat(p: *Parser) usize {
@@ -128,33 +251,32 @@ fn newAlt(p: *Parser) usize {
     return p.alt.items.len;
 }
 
-fn finishConcat(p: *Parser, start: usize) !Node.Index {
+fn finishConcat(p: *Parser, start: usize) Node.Index {
     const concat_items = p.concat.items[start..];
     const concat_node: Node = .{ .concat = .{
         .start = @intCast(p.indices.items.len),
         .len = @intCast(concat_items.len),
     } };
-    try p.indices.appendSlice(p.arena.allocator(), concat_items);
+    p.indices.appendSliceAssumeCapacity(concat_items);
     p.concat.shrinkRetainingCapacity(start);
     return p.addNode(concat_node);
 }
 
-fn finishAlt(p: *Parser, start: usize) !Node.Index {
+fn finishAlt(p: *Parser, start: usize) Node.Index {
     const alt_items = p.alt.items[start..];
     const alt_node: Node = .{ .alternation = .{
         .start = @intCast(p.indices.items.len),
         .len = @intCast(alt_items.len),
     } };
-    try p.indices.appendSlice(p.arena.allocator(), alt_items);
+    p.indices.appendSliceAssumeCapacity(alt_items);
     p.alt.shrinkRetainingCapacity(start);
     return p.addNode(alt_node);
 }
 
-fn pushAlt(p: *Parser, cur_concat: usize) !usize {
+fn pushAlt(p: *Parser, cur_concat: usize) usize {
     assert(p.prev() == '|');
-    const a = p.arena.allocator();
 
-    const concat_index = try p.finishConcat(cur_concat);
+    const concat_index = p.finishConcat(cur_concat);
 
     const need_alt_builder = p.stack.items.len == 0 or
         switch (p.stack.items[p.stack.items.len - 1]) {
@@ -162,27 +284,26 @@ fn pushAlt(p: *Parser, cur_concat: usize) !usize {
             .concat => true,
         };
     // stack is empty or stack top is not an alternation builder, so add a new one
-    if (need_alt_builder) try p.stack.append(a, .{ .alt = p.newAlt() });
+    if (need_alt_builder) p.stack.appendAssumeCapacity(.{ .alt = p.newAlt() });
 
-    try p.alt.append(a, concat_index);
+    p.alt.appendAssumeCapacity(concat_index);
     return p.newConcat();
 }
 
 fn pushGroup(p: *Parser, cur_concat: usize) !usize {
     assert(p.prev() == '(');
-    const a = p.arena.allocator();
     const opener_span = p.prevSpan();
     const group_kind = try p.parseGroupKind(opener_span);
     switch (group_kind) {
         .flags_only => |flags| {
             // This is a SetFlags node, add it to cur_concat and continue
-            const flags_index = try p.addNode(.{ .set_flags = flags });
-            try p.concat.append(a, flags_index);
+            const flags_index = p.addNode(.{ .set_flags = flags });
+            p.concat.appendAssumeCapacity(flags_index);
             return cur_concat;
         },
         .group => |kind| {
             // shelf cur_concat and create new concat to parse group
-            try p.stack.append(a, .{ .concat = .{
+            p.stack.appendAssumeCapacity(.{ .concat = .{
                 .start = cur_concat,
                 .opener_span = opener_span,
                 .group_kind = kind,
@@ -194,27 +315,26 @@ fn pushGroup(p: *Parser, cur_concat: usize) !usize {
 
 fn popGroup(p: *Parser, cur_concat: usize) !usize {
     assert(p.prev() == ')');
-    const a = p.arena.allocator();
     const stack_top = p.stack.pop() orelse return p.err(.group_close_unexpected);
     switch (stack_top) {
         .concat => |concat| {
             // cur_concat contains the content of a Group node
-            const concat_index = try p.finishConcat(cur_concat);
-            const group_index = try p.addNode(.{
+            const concat_index = p.finishConcat(cur_concat);
+            const group_index = p.addNode(.{
                 .group = .{ .node = concat_index, .kind = concat.group_kind },
             });
-            try p.concat.append(a, group_index);
+            p.concat.appendAssumeCapacity(group_index);
             return concat.start;
         },
         .alt => |cur_alt| {
             // cur_concat is the else branch of last alternation, pop stack once more to find
             // the parent concat
-            try p.alt.append(a, try p.finishConcat(cur_concat));
+            p.alt.appendAssumeCapacity(p.finishConcat(cur_concat));
             const next_top = p.stack.pop() orelse return p.err(.group_close_unexpected);
             switch (next_top) {
                 .concat => |concat| {
-                    const alt_index = try p.finishAlt(cur_alt);
-                    try p.concat.append(a, try p.addNode(.{
+                    const alt_index = p.finishAlt(cur_alt);
+                    p.concat.appendAssumeCapacity(p.addNode(.{
                         .group = .{ .node = alt_index, .kind = concat.group_kind },
                     }));
                     return concat.start;
@@ -235,11 +355,10 @@ fn popGroupAtEnd(p: *Parser, cur_concat: usize) !void {
     if (p.stack.items.len > 1) {
         return p.errAt(.group_not_closed, p.unclosedGroupSpan());
     }
-    const a = p.arena.allocator();
 
     const stack_top = p.stack.pop() orelse {
         // valid state: nothing on the stack, simply wrap up the current concat node as root
-        _ = try p.finishConcat(cur_concat);
+        _ = p.finishConcat(cur_concat);
         return;
     };
 
@@ -247,9 +366,9 @@ fn popGroupAtEnd(p: *Parser, cur_concat: usize) !void {
         .concat => |concat| return p.errAt(.group_not_closed, concat.opener_span),
         .alt => |cur_alt| {
             // valid state: current concat is a branch of alternation
-            const concat_index = try p.finishConcat(cur_concat);
-            try p.alt.append(a, concat_index);
-            _ = try p.finishAlt(cur_alt);
+            const concat_index = p.finishConcat(cur_concat);
+            p.alt.appendAssumeCapacity(concat_index);
+            _ = p.finishAlt(cur_alt);
         },
     }
 
@@ -427,7 +546,7 @@ fn parseRepetition(
             },
         };
     const has_lazy_suffix = p.eatIf('?');
-    const repeat_node = try p.addNode(.{
+    const repeat_node = p.addNode(.{
         .repetition = .{
             .kind = rep_kind,
             .lazy_suffix = has_lazy_suffix,
@@ -475,7 +594,6 @@ fn unwrapItemToLiteral(p: *Parser, item: Class.Item, span: Span) !Ast.Literal {
 
 fn parseClass(p: *Parser) !Node {
     assert(p.prev() == '[');
-    const a = p.arena.allocator();
     const class_start = p.class_items.items.len;
     var last_item_span: Span = undefined;
     const cls_negated = p.eatIf('^');
@@ -518,7 +636,7 @@ fn parseClass(p: *Parser) !Node {
             }
         };
 
-        try p.class_items.append(a, item);
+        p.class_items.appendAssumeCapacity(item);
         last_item_span = .{ .start = item_span_start, .end = p.offset };
     } else return p.errAt(.class_not_closed, p.spanFrom(cls_span_start));
 
@@ -897,6 +1015,34 @@ test "group count" {
     defer ast.deinit();
 
     try testing.expectEqual(@as(u16, 4), ast.capture_info.count);
+}
+
+test "parsing stays within the reserved list capacity" {
+    // `appendAssumeCapacity` asserts on overflow, so a change that adds list items
+    // without updating `Capacity` fails here. Repeated, these shapes reach the bounds:
+    // `(|)` with a trailing `|` for nodes, `|` for indices and alt, `|(` for stack, and
+    // `a` for concat, and `[a` before its error for class items.
+    const gpa = testing.allocator;
+    const shapes = [_][]const u8{
+        "(|)",  "|",      "|(", "a",    "a*",           "()",
+        "(?i)", "(?:a|)", "[a", "[\\]", "[[:alpha:]a]", "\\d",
+    };
+    const suffixes = [_][]const u8{ "", "|" };
+    var pattern: std.ArrayList(u8) = .empty;
+    defer pattern.deinit(gpa);
+    for (shapes) |shape| {
+        for (suffixes) |suffix| {
+            pattern.clearRetainingCapacity();
+            for (0..20) |_| try pattern.appendSlice(gpa, shape);
+            try pattern.appendSlice(gpa, suffix);
+            var parser: Parser = .init(gpa, pattern.items, .{});
+            var ast = parser.parse() catch |e| {
+                try testing.expectEqual(error.Parse, e);
+                continue;
+            };
+            ast.deinit();
+        }
+    }
 }
 
 test "patterns longer than max_pattern_len are rejected before they are read" {
