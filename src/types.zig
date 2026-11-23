@@ -36,6 +36,13 @@ pub const CompileOptions = struct {
         /// NFA growth. Default is 1000.
         max_repeat: u16 = 1000,
 
+        /// Maximum depth of nested groups, capturing or not: `(a)` has depth 1 and
+        /// `((a)|b)*` depth 2. Repetitions, alternations and classes add none. Deeper
+        /// patterns fail with `nest_depth_exceeded`. Compiling recurses at most
+        /// 4 * (max_nest_depth + 1) calls deep, so its stack use grows linearly with this
+        /// limit: raise it only on threads with stack to spare. Default is 64.
+        max_nest_depth: u32 = 64,
+
         /// Maximum number of NFA states produced by the compiler.
         /// `null` means "use compiler intrinsic limit".
         max_states: ?usize = null,

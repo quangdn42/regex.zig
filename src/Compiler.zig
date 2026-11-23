@@ -19,6 +19,10 @@ matcher_count: u32 = 0,
 flags: SyntaxFlags,
 /// Hard limit on state count
 max_states: usize,
+/// Bounds the recursion in `compileNode`.
+max_nest_depth: u32,
+/// The number of `compileNode` calls in progress.
+depth: u32 = 0,
 /// Diagnostics
 diag: ?*Diagnostics,
 
@@ -29,6 +33,7 @@ const Error = error{Compile} || Allocator.Error;
 pub fn compile(gpa: Allocator, pattern: []const u8, options: TopLevelOptions) !*Program {
     var parser: Parser = .init(gpa, pattern, .{
         .max_repeat = options.limits.max_repeat,
+        .max_nest_depth = options.limits.max_nest_depth,
         .diag = options.diag,
     });
     var ast = try parser.parse();
@@ -38,6 +43,7 @@ pub fn compile(gpa: Allocator, pattern: []const u8, options: TopLevelOptions) !*
         .tmp_arena = .init(gpa),
         .flags = options.syntax,
         .max_states = try getMaxState(options.limits.max_states, options.diag),
+        .max_nest_depth = options.limits.max_nest_depth,
         .diag = options.diag,
     };
     errdefer compiler.arena.deinit();
@@ -80,6 +86,15 @@ fn compileAst(c: *Compiler, ast: *Ast) Error!*Program {
 }
 
 fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!Frag {
+    const runtime_safety = std.lang.Optimize.runtimeSafety(builtin.optimize);
+    if (runtime_safety) {
+        c.depth += 1;
+        assert(c.depth <= maxCallDepth(c.max_nest_depth));
+    }
+    defer if (runtime_safety) {
+        c.depth -= 1;
+    };
+
     const a = c.arena.allocator();
     const cls_a = c.tmp_arena.allocator();
     const node = ast.nodes[node_index];
@@ -300,6 +315,15 @@ fn getMaxState(configured: ?usize, diag: ?*Diagnostics) error{Compile}!usize {
         d.* = .{ .compile = .{ .invalid_state_limit = limit } };
     }
     return error.Compile;
+}
+
+/// The most `compileNode` calls on the stack at once, one per node on a path from the
+/// root. Each level takes at most 4 nodes: an alternation, a concat, a repetition, then
+/// the group that starts the next level or a leaf. Every group body is a concat or an
+/// alternation of concats, and the parser rejects a repetition of repetition.
+/// `max_nest_depth` groups make `max_nest_depth + 1` levels.
+fn maxCallDepth(max_nest_depth: u32) u64 {
+    return 4 * (@as(u64, max_nest_depth) + 1);
 }
 
 fn emitState(c: *Compiler, s: State) !StateId {
@@ -1056,6 +1080,38 @@ test "assertions" {
         g.capt(1, 6),
         g.match(),
     }, .{ .syntax = .{ .multi_line = true } });
+}
+
+test "max_nest_depth bounds the compileNode recursion tightly" {
+    // At each level, a branch repeats the group of the next level, the longest path
+    // that `maxCallDepth` allows.
+    const pattern = "a|(?:a|(?:a|a*)*)*";
+    const max_nest_depth = 2;
+    var parser: Parser = .init(testing.allocator, pattern, .{ .max_nest_depth = max_nest_depth });
+    var ast = try parser.parse();
+    defer ast.deinit();
+    try testing.expectEqual(maxCallDepth(max_nest_depth), nodeHeight(&ast, ast.root()));
+
+    // Builds with safety checks assert the bound while compiling.
+    const prog = try Compiler.compile(testing.allocator, pattern, .{
+        .limits = .{ .max_nest_depth = max_nest_depth },
+    });
+    prog.deinit();
+}
+
+/// The most nodes on a path from `index` down to a leaf, which is how deep `compileNode`
+/// recurses to compile it.
+fn nodeHeight(ast: *const Ast, index: Ast.Node.Index) u64 {
+    const children = switch (ast.nodes[index]) {
+        .group => |group| return 1 + nodeHeight(ast, group.node),
+        .repetition => |rep| return 1 + nodeHeight(ast, rep.node),
+        .concat => |concat| ast.indexSlice(concat.start, concat.len),
+        .alternation => |alt| ast.indexSlice(alt.start, alt.len),
+        else => return 1,
+    };
+    var tallest: u64 = 0;
+    for (children) |child| tallest = @max(tallest, nodeHeight(ast, child));
+    return 1 + tallest;
 }
 
 test "literal prefix" {

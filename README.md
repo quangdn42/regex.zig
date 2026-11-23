@@ -218,6 +218,8 @@ over a limit fails with `error.Parse` or `error.Compile`, and `.diag` reports th
 details:
 
 - `.limits.max_repeat` (default 1000): largest counted repetition bound, such as `a{1000}`
+- `.limits.max_nest_depth` (default 64): deepest nesting of groups, such as the 2
+  levels of `((a)|b)*`
 - `.limits.max_states` (default: compiler limit): most NFA states in the compiled program
 
 Patterns are also limited to 2^16 - 2 capturing groups and 2^22 bytes (4 MiB).

@@ -24,6 +24,7 @@ pub const Diagnostics = union(enum) {
         group_name_invalid,
         group_name_not_closed,
         group_not_closed,
+        nest_depth_exceeded,
         pattern_length_exceeded, // longer than 2^22 bytes
         utf8_codepoint_invalid,
         repeat_argument_missing, // '*', '+', '?' as first item in pattern

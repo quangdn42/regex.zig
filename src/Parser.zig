@@ -22,6 +22,8 @@ alt: ArrayList(Node.Index) = .empty,
 /// concat while parsing a group; a `.alt` frame tracks the current alternation
 /// for `|`, `)` or end of input to finalize the alternation node.
 stack: ArrayList(Frame) = .empty,
+/// The groups opened and not yet closed, one per `.concat` frame on `stack`.
+nest_depth: u32 = 0,
 
 options: Options,
 
@@ -49,6 +51,7 @@ const Frame = union(enum) {
 pub const Options = struct {
     diag: ?*Diagnostics = null,
     max_repeat: u16 = 1000,
+    max_nest_depth: u32 = 64,
 };
 
 /// The longest pattern the parser accepts. 4 MiB should hold any realistic pattern,
@@ -83,7 +86,7 @@ pub fn parse(p: *Parser) Error!Ast {
         p.capture_info.deinit();
         p.arena.deinit();
     }
-    const capacity: Capacity = .init(p.pattern);
+    const capacity: Capacity = .init(p.pattern, p.options.max_nest_depth);
     try p.reserve(capacity);
 
     var concat = p.newConcat();
@@ -110,6 +113,7 @@ pub fn parse(p: *Parser) Error!Ast {
     assert(p.concat.items.len == 0);
     assert(p.alt.items.len == 0);
     assert(p.indices.items.len < p.nodes.items.len);
+    assert(p.nest_depth == 0);
 
     // The arena owns the lists, so the AST takes their items as they are.
     return .{
@@ -139,8 +143,9 @@ const Capacity = struct {
     concat: usize,
     /// Each pending branch ends at its own `|`, plus the last one: bars + 1.
     alt: usize,
-    /// A frame per open group, plus at most one alternation frame above each and one at
-    /// the bottom: opens + min(bars, opens + 1). Reached by `|(|(`.
+    /// A frame per open group, of which there are at most `opens` and at most
+    /// `max_nest_depth`, plus at most one alternation frame above each and one at the
+    /// bottom: groups + min(bars, groups + 1). Reached by `|(|(`.
     stack: usize,
     /// Each class item takes a byte of its own after its class's `[`, so after the first
     /// `[`: len - first `[` - 1, or 0 without one. Reached by `[aaa` before its error.
@@ -148,7 +153,7 @@ const Capacity = struct {
 
     /// Every bound is at most 2 * pattern.len + 1, which fits in `usize` because of
     /// `max_pattern_len`.
-    fn init(pattern: []const u8) Capacity {
+    fn init(pattern: []const u8, max_nest_depth: u32) Capacity {
         assert(pattern.len <= max_pattern_len);
         var opens: usize = 0;
         var bars: usize = 0;
@@ -158,13 +163,14 @@ const Capacity = struct {
         }
 
         const alts = @min(bars, opens + 1);
+        const groups = @min(opens, max_nest_depth);
         const len = pattern.len;
         const capacity: Capacity = .{
             .nodes = len + 1 + alts,
             .indices = len + 1,
             .concat = len,
             .alt = bars + 1,
-            .stack = opens + alts,
+            .stack = groups + @min(bars, groups + 1),
             .class_items = if (std.mem.findScalar(u8, pattern, '[')) |open| len - open - 1 else 0,
         };
         assert(capacity.indices <= capacity.nodes);
@@ -302,12 +308,17 @@ fn pushGroup(p: *Parser, cur_concat: usize) !usize {
             return cur_concat;
         },
         .group => |kind| {
+            assert(p.nest_depth <= p.options.max_nest_depth);
+            if (p.nest_depth == p.options.max_nest_depth) {
+                return p.errAt(.nest_depth_exceeded, opener_span);
+            }
             // shelf cur_concat and create new concat to parse group
             p.stack.appendAssumeCapacity(.{ .concat = .{
                 .start = cur_concat,
                 .opener_span = opener_span,
                 .group_kind = kind,
             } });
+            p.nest_depth += 1;
             return p.newConcat();
         },
     }
@@ -318,6 +329,7 @@ fn popGroup(p: *Parser, cur_concat: usize) !usize {
     const stack_top = p.stack.pop() orelse return p.err(.group_close_unexpected);
     switch (stack_top) {
         .concat => |concat| {
+            p.nest_depth -= 1;
             // cur_concat contains the content of a Group node
             const concat_index = p.finishConcat(cur_concat);
             const group_index = p.addNode(.{
@@ -333,6 +345,7 @@ fn popGroup(p: *Parser, cur_concat: usize) !usize {
             const next_top = p.stack.pop() orelse return p.err(.group_close_unexpected);
             switch (next_top) {
                 .concat => |concat| {
+                    p.nest_depth -= 1;
                     const alt_index = p.finishAlt(cur_alt);
                     p.concat.appendAssumeCapacity(p.addNode(.{
                         .group = .{ .node = alt_index, .kind = concat.group_kind },
@@ -1037,6 +1050,7 @@ test "parsing stays within the reserved list capacity" {
         "(?i)", "(?:a|)", "[a", "[\\]", "[[:alpha:]a]", "\\d",
     };
     const suffixes = [_][]const u8{ "", "|" };
+    const depths = [_]u32{ (Options{}).max_nest_depth, 3 };
     var pattern: std.ArrayList(u8) = .empty;
     defer pattern.deinit(gpa);
     for (shapes) |shape| {
@@ -1044,12 +1058,14 @@ test "parsing stays within the reserved list capacity" {
             pattern.clearRetainingCapacity();
             for (0..20) |_| try pattern.appendSlice(gpa, shape);
             try pattern.appendSlice(gpa, suffix);
-            var parser: Parser = .init(gpa, pattern.items, .{});
-            var ast = parser.parse() catch |e| {
-                try testing.expectEqual(error.Parse, e);
-                continue;
-            };
-            ast.deinit();
+            for (depths) |depth| {
+                var parser: Parser = .init(gpa, pattern.items, .{ .max_nest_depth = depth });
+                var ast = parser.parse() catch |e| {
+                    try testing.expectEqual(error.Parse, e);
+                    continue;
+                };
+                ast.deinit();
+            }
         }
     }
 }

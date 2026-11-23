@@ -74,8 +74,11 @@ Grouping:
 \1             numeric backreference                           NOT SUPPORTED
 \k<name>       named backreference                             NOT SUPPORTED
 
-Implementation note:
-at most 2^16 - 2 capturing groups are allowed (`group_count_exceeded`).
+Implementation notes:
+groups nested more than 64 deep are rejected by default (`nest_depth_exceeded`).
+Only groups count, capturing or not, so `a*|b` has depth 0, `(a)` has depth 1, and
+`((a)|b)*` has depth 2. `Options.limits.max_nest_depth` can change that limit.
+At most 2^16 - 2 capturing groups are allowed (`group_count_exceeded`).
 
 Flags:
 i              case-insensitive (ASCII in byte mode; Unicode simple folding with u)

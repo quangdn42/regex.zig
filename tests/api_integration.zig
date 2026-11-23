@@ -1080,6 +1080,48 @@ test "diag repeat limit" {
     }
 }
 
+test "diag nest depth limit" {
+    // Only groups count, capturing or not; repetitions, alternations, classes and flag
+    // groups such as `(?i)` do not. The span is the `(` that nests too deep.
+    const cases = [_]struct { pattern: []const u8, limit: u32, span: ?Span }{
+        .{ .pattern = "a*|[cd]+", .limit = 0, .span = null },
+        .{ .pattern = "(?i)a", .limit = 0, .span = null },
+        .{ .pattern = "(?:a)", .limit = 0, .span = .{ .start = 0, .end = 1 } },
+        .{ .pattern = "(a)(b)", .limit = 1, .span = null },
+        .{ .pattern = "((a)|b)*", .limit = 2, .span = null },
+        .{ .pattern = "((a)|b)*", .limit = 1, .span = .{ .start = 1, .end = 2 } },
+        .{ .pattern = "(a|(b))", .limit = 1, .span = .{ .start = 3, .end = 4 } },
+    };
+    for (cases) |tc| {
+        var diag: Diagnostics = undefined;
+        const result = Regex.compile(gpa, tc.pattern, .{
+            .limits = .{ .max_nest_depth = tc.limit },
+            .diag = &diag,
+        });
+        if (tc.span) |span| {
+            try expectError(error.Parse, result);
+            try expectEqual(.nest_depth_exceeded, diag.parse.err);
+            try expectEqual(span, diag.parse.span);
+        } else {
+            var re = try result;
+            re.deinit();
+        }
+    }
+
+    // Compiling this used to overflow the stack in the compiler.
+    const depth = 100_000;
+    var pattern: std.ArrayList(u8) = .empty;
+    defer pattern.deinit(gpa);
+    for (0..depth) |_| try pattern.appendSlice(gpa, "(?:");
+    try pattern.append(gpa, 'a');
+    try pattern.appendNTimes(gpa, ')', depth);
+    var diag: Diagnostics = undefined;
+    try expectError(error.Parse, Regex.compile(gpa, pattern.items, .{ .diag = &diag }));
+    try expectEqual(.nest_depth_exceeded, diag.parse.err);
+    // The `(` of the 65th group.
+    try expectEqual(Span{ .start = 192, .end = 193 }, diag.parse.span);
+}
+
 test "max_states limit" {
     const pattern = "ab";
     // The limit is inclusive: exactly 5 states is allowed.
