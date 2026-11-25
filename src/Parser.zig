@@ -51,6 +51,18 @@ pub const Options = struct {
     max_repeat: u16 = 1000,
 };
 
+/// The longest pattern the parser accepts. 4 MiB should hold any realistic pattern,
+/// such as a whole dictionary as one alternation (about 2.4 MB).
+///
+/// A pattern of n bytes parses to at most 2n + 1 nodes, 2n + 1 pooled indices and
+/// 2n + 1 class items. Keeping 2n + 1 fit within u32 means every such count or
+/// index, and every pattern offset, can be safely casted from `usize` to u32.
+pub const max_pattern_len: usize = 1 << 22;
+
+comptime {
+    assert(2 * max_pattern_len + 1 <= std.math.maxInt(Node.Index));
+}
+
 pub fn init(gpa: Allocator, pattern: []const u8, options: Options) Parser {
     return .{
         .pattern = pattern,
@@ -63,6 +75,10 @@ pub fn init(gpa: Allocator, pattern: []const u8, options: Options) Parser {
 
 /// Parser entry method. Returns an `Ast` which owns all allocated resources.
 pub fn parse(p: *Parser) Error!Ast {
+    if (p.pattern.len > max_pattern_len) {
+        const excess: Span = .{ .start = max_pattern_len, .end = p.pattern.len };
+        return p.errAt(.pattern_length_exceeded, excess);
+    }
     errdefer {
         p.capture_info.deinit();
         p.arena.deinit();
@@ -881,6 +897,19 @@ test "group count" {
     defer ast.deinit();
 
     try testing.expectEqual(@as(u16, 4), ast.capture_info.count);
+}
+
+test "patterns longer than max_pattern_len are rejected before they are read" {
+    // Only the length is checked, so a slice longer than its memory stands in for a
+    // pattern of 4 MiB.
+    const byte: u8 = 'a';
+    const pattern = @as([*]const u8, @ptrCast(&byte))[0 .. max_pattern_len + 1];
+    var diagnostics: Diagnostics = undefined;
+    var parser: Parser = .init(testing.allocator, pattern, .{ .diag = &diagnostics });
+    try testing.expectError(error.Parse, parser.parse());
+    try testing.expectEqual(.pattern_length_exceeded, diagnostics.parse.err);
+    const excess: Span = .{ .start = max_pattern_len, .end = max_pattern_len + 1 };
+    try testing.expectEqual(excess, diagnostics.parse.span);
 }
 
 test "parse errors" {

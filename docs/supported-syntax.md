@@ -5,6 +5,8 @@ This describes the current `regex.zig` supported syntax.
 The engine is byte-oriented and has some support for Unicode. See [docs/unicode.md](docs/unicode.md) for
 more details on the current Unicode behavior.
 
+Patterns longer than 2^22 bytes (4 MiB) are rejected (`pattern_length_exceeded`).
+
 ```text
 regex.zig regular expression syntax reference
 ---------------------------------------------
