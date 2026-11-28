@@ -41,60 +41,35 @@ pub const Node = union(enum) {
     }
 };
 
-pub const Literal = union(enum) {
-    /// Stored literal is the exact same as input.
-    verbatim: u21,
-    /// Parsed from escaped meta characters.
-    escaped: u8,
-    /// Parsed from C style escape characters such as `\n`, `\t`.
-    c_style: CStyle,
-    /// Parsed from hex escape, such as `\xNN` or `\x{...}`.
-    hex: Hex,
+pub const Literal = packed struct {
+    /// The Unicode scalar value the literal matches.
+    char: u21,
+    spelling: Spelling,
 
-    pub const CStyle = enum(u8) {
-        /// `\a` === `\x07`
-        bell = '\x07',
-        /// `\f` === `\x0C`
-        form_feed = '\x0C',
-        /// `\t` === `\x09`
-        tab = '\t',
-        /// `\n` === `\x0A`
-        line_feed = '\n',
-        /// `\r` === `\x0D`
-        carriage_return = '\r',
-        /// `\v` === `\x0B`
-        vertical_tab = '\x0B',
-        // `\ ` === `\x20`
-        // space,
+    pub const Spelling = enum(u3) {
+        /// The character as written, decoded from UTF-8 when it is multi-byte.
+        verbatim,
+        /// A meta character escaped with `\`, such as `\*` or `\[`.
+        escaped,
+        /// A C-style escape: `\a` (0x07), `\f` (0x0C), `\t` (0x09), `\n` (0x0A),
+        /// `\r` (0x0D) or `\v` (0x0B).
+        c_style,
+        /// A byte hex escape `\xNN`, with exactly two digits, so `char` <= 0xFF.
+        hex,
+        /// A scalar hex escape `\x{...}`, with one to six digits.
+        hex_brace,
     };
 
-    pub const Hex = union(enum) {
-        /// Parsed from fixed-width byte hex escape `\xNN`.
-        x: u8,
-        /// Parsed from braced scalar hex escape `\x{...}`.
-        x_brace: u21,
-    };
-
-    pub fn char(self: @This()) u21 {
-        return switch (self) {
-            .c_style => |c| @backingInt(c),
-            .hex => |hex| switch (hex) {
-                .x => |byte_value| byte_value,
-                .x_brace => |cp| cp,
-            },
-            inline else => |c| c,
-        };
+    pub fn verbatim(char: u21) Literal {
+        return .{ .char = char, .spelling = .verbatim };
     }
 
-    pub fn byte(self: @This()) ?u8 {
-        return switch (self) {
-            .verbatim => |cp| if (cp <= 0x7F) @intCast(cp) else null,
-            .escaped => |byte_value| byte_value,
-            .c_style => |byte_value| @backingInt(byte_value),
-            .hex => |hex| switch (hex) {
-                .x => |byte_value| byte_value,
-                .x_brace => null,
-            },
+    /// The byte that byte mode matches, or null for a non-ASCII scalar.
+    pub fn byte(lit: Literal) ?u8 {
+        return switch (lit.spelling) {
+            .verbatim => if (lit.char <= 0x7F) @intCast(lit.char) else null,
+            .escaped, .c_style, .hex => @intCast(lit.char),
+            .hex_brace => null,
         };
     }
 };
@@ -111,6 +86,12 @@ pub const Class = struct {
         range: Range,
         perl: Perl,
         ascii: Ascii,
+
+        comptime {
+            // `Parser.Capacity` reserves one item per pattern byte after the first `[`,
+            // so this should be as small as possible.
+            assert(@sizeOf(Item) <= 12);
+        }
     };
 
     pub const Perl = struct {
@@ -402,13 +383,11 @@ fn formatClassPerl(writer: *std.Io.Writer, perl: Class.Perl) !void {
 }
 
 fn formatLiteral(writer: *std.Io.Writer, lit: Literal) !void {
-    switch (lit) {
-        .verbatim => |c| try writer.printUnicodeCodepoint(c),
-        .escaped => |c| try writer.print("\\{c}", .{c}),
-        .c_style => |c| try writer.printAsciiChar(@backingInt(c), .{}),
-        .hex => |h| switch (h) {
-            .x => |byte_value| try writer.print("\\x{x:0>2}", .{byte_value}),
-            .x_brace => |cp| try writer.print("\\x{{{x}}}", .{cp}),
-        },
+    switch (lit.spelling) {
+        .verbatim => try writer.printUnicodeCodepoint(lit.char),
+        .escaped => try writer.print("\\{c}", .{@as(u8, @intCast(lit.char))}),
+        .c_style => try writer.printAsciiChar(@intCast(lit.char), .{}),
+        .hex => try writer.print("\\x{x:0>2}", .{lit.char}),
+        .hex_brace => try writer.print("\\x{{{x}}}", .{lit.char}),
     }
 }

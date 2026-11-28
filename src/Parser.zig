@@ -607,7 +607,7 @@ fn parseClass(p: *Parser) !Node {
             if (c == '-') {
                 // Range item
                 if (class_len == 0 or p.peek() == null or p.peek().? == ']') {
-                    break :item .{ .literal = .{ .verbatim = '-' } };
+                    break :item .{ .literal = .verbatim('-') };
                 }
                 const top = p.class_items.pop().?;
                 const from_lit = try p.unwrapItemToLiteral(top, last_item_span);
@@ -616,7 +616,7 @@ fn parseClass(p: *Parser) !Node {
                 const to_item = try p.parseClassItem(to_char);
                 const to_item_span = p.spanFrom(to_item_span_start);
                 const to_lit = try p.unwrapItemToLiteral(to_item, to_item_span);
-                if (from_lit.char() > to_lit.char()) return p.errWithAuxAt(.class_range_invalid, to_item_span, last_item_span);
+                if (from_lit.char > to_lit.char) return p.errWithAuxAt(.class_range_invalid, to_item_span, last_item_span);
                 item_span_start = last_item_span.start; // set `item_span_start` to start of `from_lit`
                 break :item .{ .range = .{ .from = from_lit, .to = to_lit } };
             } else if (c == '[' and p.eatIf(':')) {
@@ -664,14 +664,14 @@ fn parseEscapeInClass(p: *Parser) !Class.Item {
     return p.err(.escape_invalid);
 }
 
-fn parseCStyleEscape(c: u8) Ast.Literal.CStyle {
+fn parseCStyleEscape(c: u8) u8 {
     return switch (c) {
-        'a' => .bell,
-        'f' => .form_feed,
-        'n' => .line_feed,
-        'r' => .carriage_return,
-        't' => .tab,
-        'v' => .vertical_tab,
+        'a' => '\x07',
+        'f' => '\x0C',
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'v' => '\x0B',
         else => unreachable,
     };
 }
@@ -685,13 +685,14 @@ fn parseHex(p: *Parser) !Ast.Literal {
             return p.errCurrent(.escape_hex_brace_not_closed);
         const value = try p.parseHexValue(end);
         p.offset += 1; // consume '}'
-        return .{ .hex = .{ .x_brace = value } };
+        return .{ .char = value, .spelling = .hex_brace };
     } else {
         const end = p.offset + 2;
         if (end > p.pattern.len)
             return p.errAt(.escape_hex_value_invalid, .{ .start = p.offset, .end = p.pattern.len });
         const value = try p.parseHexValue(end);
-        return .{ .hex = .{ .x = @intCast(value) } };
+        assert(value <= 0xFF);
+        return .{ .char = value, .spelling = .hex };
     }
 }
 
@@ -722,11 +723,11 @@ fn parseHexValue(p: *Parser, end_pos: usize) !u21 {
 
 fn parseEscapeLiteral(p: *Parser, c: u8) !?Ast.Literal {
     return switch (c) {
-        'a', 'f', 'n', 'r', 't', 'v' => .{ .c_style = parseCStyleEscape(c) },
+        'a', 'f', 'n', 'r', 't', 'v' => .{ .char = parseCStyleEscape(c), .spelling = .c_style },
         'x' => try p.parseHex(),
         // zig fmt: off
         '\\', '.', '+', '*', '?', '(', ')', ',', '[', ']', '{', '}',
-        '^', '$', '#', '&', '-', '~' => .{ .escaped = c } ,
+        '^', '$', '#', '&', '-', '~' => .{ .char = c, .spelling = .escaped },
         // zig fmt: on
         else => null,
     };
@@ -758,7 +759,7 @@ fn parseLiteral(p: *Parser, first_byte: u8) !Ast.Literal {
     const len = std_unicode.utf8ByteSequenceLength(first_byte) catch
         return p.err(.utf8_codepoint_invalid);
 
-    if (len == 1) return .{ .verbatim = first_byte };
+    if (len == 1) return .verbatim(first_byte);
 
     const start = p.offset - 1;
     const end = start + len;
@@ -774,7 +775,7 @@ fn parseLiteral(p: *Parser, first_byte: u8) !Ast.Literal {
         else => unreachable,
     }) catch return p.errAt(.utf8_codepoint_invalid, .{ .start = start, .end = end });
     p.offset = end;
-    return .{ .verbatim = decoded };
+    return .verbatim(decoded);
 }
 
 // --- errors ---

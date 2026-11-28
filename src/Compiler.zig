@@ -86,7 +86,7 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
     switch (node) {
         .literal => |lit| {
             if (c.flags.unicode) {
-                const cp = lit.char();
+                const cp = lit.char;
                 if (!c.flags.case_insensitive)
                     return c.compileUtf8Sequence(.fromCodePoint(cp));
 
@@ -94,13 +94,10 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
                 try c.scalar_cls.appendRange(cls_a, .init(cp, cp), true);
                 return c.compileScalarClass(c.scalar_cls.slice());
             } else {
-                const byte = lit.byte() orelse switch (lit) {
-                    .verbatim => |cp| return c.compileUtf8Sequence(.fromCodePoint(cp)),
-                    .hex => |hex| switch (hex) {
-                        .x_brace => return c.err(.unicode_in_byte_mode),
-                        .x => unreachable,
-                    },
-                    .escaped, .c_style => unreachable,
+                const byte = lit.byte() orelse switch (lit.spelling) {
+                    .verbatim => return c.compileUtf8Sequence(.fromCodePoint(lit.char)),
+                    .hex_brace => return c.err(.unicode_in_byte_mode),
+                    .escaped, .c_style, .hex => unreachable,
                 };
                 if (!c.flags.case_insensitive) return c.byteRange(.init(byte, byte));
 
@@ -445,8 +442,8 @@ fn appendByteClassItem(c: *Compiler, gpa: Allocator, item: Ast.Class.Item) !void
 fn appendScalarClassItem(c: *Compiler, gpa: Allocator, item: Ast.Class.Item) !void {
     const fold = c.flags.case_insensitive;
     switch (item) {
-        .literal => |lit| try c.scalar_cls.appendRange(gpa, .init(lit.char(), lit.char()), fold),
-        .range => |r| try c.scalar_cls.appendRange(gpa, .init(r.from.char(), r.to.char()), fold),
+        .literal => |lit| try c.scalar_cls.appendRange(gpa, .init(lit.char, lit.char), fold),
+        .range => |r| try c.scalar_cls.appendRange(gpa, .init(r.from.char, r.to.char), fold),
         .perl => |cls| try c.scalar_cls.appendPerlClass(gpa, cls, fold),
         .ascii => |cls| try c.scalar_cls.appendPosixClass(gpa, cls, fold),
     }
