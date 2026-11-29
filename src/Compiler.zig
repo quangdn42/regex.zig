@@ -190,15 +190,17 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
                     try c.compileNode(ast, alt[1]),
                 ),
                 else => {
+                    // The branches may add branch lists of their own, such as a nested
+                    // alternation, so this one takes its slots before compiling them.
                     const start = c.branches.items.len;
-                    try c.branches.ensureTotalCapacity(a, start + alt.len);
+                    try c.branches.resize(a, start + alt.len);
 
                     var frag = try c.state(.{
                         .alt = .{ .start = @intCast(start), .len = @intCast(alt.len) },
                     });
-                    for (alt) |index| {
+                    for (alt, start..) |index, slot| {
                         const branch = try c.compileNode(ast, index);
-                        c.branches.appendAssumeCapacity(branch.id);
+                        c.branches.items[slot] = branch.id;
                         frag.outs = frag.outs.append(c, branch.outs);
                         frag.nullable = frag.nullable or branch.nullable;
                     }

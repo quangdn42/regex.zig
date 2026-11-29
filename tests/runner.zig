@@ -3,6 +3,7 @@ const mem = std.mem;
 const harness = @import("harness.zig");
 
 const suites = [_]harness.Suite{
+    @import("cases/alternation.zig").suite,
     @import("cases/empty.zig").suite,
     @import("cases/flags.zig").suite,
     @import("cases/match_iterator.zig").suite,
