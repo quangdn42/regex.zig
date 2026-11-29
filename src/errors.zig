@@ -27,6 +27,7 @@ pub const Diagnostics = union(enum) {
         pattern_length_exceeded, // longer than 2^22 bytes
         utf8_codepoint_invalid,
         repeat_argument_missing, // '*', '+', '?' as first item in pattern
+        repeat_argument_invalid, // a repetition or flags group repeated, as in `a**`
         repeat_count_empty,
         repeat_count_format_invalid,
         repeat_count_not_closed,

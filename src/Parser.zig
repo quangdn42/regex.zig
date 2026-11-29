@@ -524,6 +524,7 @@ fn parseRepetition(
 
     if (p.concat.items[cur_concat..].len == 0) return p.err(.repeat_argument_missing);
     const last_concat_node = &p.concat.items[p.concat.items.len - 1];
+    const op_start = p.offset - 1;
 
     const rep_kind: Ast.Repetition.Kind =
         switch (kind) {
@@ -546,6 +547,12 @@ fn parseRepetition(
             },
         };
     const has_lazy_suffix = p.eatIf('?');
+    // A repetition of repetition, as in `a**`, is rejected; use groups to nest repetitions.
+    // A repeated flags group, as in `(?i)*`, does nothing.
+    switch (p.nodes.items[last_concat_node.*]) {
+        .repetition, .set_flags => return p.errAt(.repeat_argument_invalid, p.spanFrom(op_start)),
+        else => {},
+    }
     const repeat_node = p.addNode(.{
         .repetition = .{
             .kind = rep_kind,
@@ -1081,6 +1088,18 @@ test "parse errors" {
             .tag = .repeat_argument_missing,
             .start = 0,
             .end = 1,
+        },
+        .{
+            .pattern = "a*{2}?",
+            .tag = .repeat_argument_invalid,
+            .start = 2,
+            .end = 6,
+        },
+        .{
+            .pattern = "a(?i)*",
+            .tag = .repeat_argument_invalid,
+            .start = 5,
+            .end = 6,
         },
         .{
             .pattern = "a{,}",
