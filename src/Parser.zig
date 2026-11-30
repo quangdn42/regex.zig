@@ -746,11 +746,12 @@ fn parseEscapeLiteral(p: *Parser, c: u8) !?Ast.Literal {
     return switch (c) {
         'a', 'f', 'n', 'r', 't', 'v' => .{ .char = parseCStyleEscape(c), .spelling = .c_style },
         'x' => try p.parseHex(),
-        // zig fmt: off
-        '\\', '.', '+', '*', '?', '(', ')', ',', '[', ']', '{', '}',
-        '^', '$', '#', '&', '-', '~' => .{ .char = c, .spelling = .escaped },
-        // zig fmt: on
-        else => null,
+        // `\<` and `\>` stay reserved for word boundary assertions.
+        '<', '>' => null,
+        else => if (std.ascii.isAscii(c) and !std.ascii.isAlphanumeric(c))
+            .{ .char = c, .spelling = .escaped }
+        else
+            null,
     };
 }
 
@@ -984,6 +985,7 @@ test "parse to string round trip" {
         "a[\\]]b",
         "a[^\\]b]c",
         "\\\\\\.\\[\\]\\.\\+\\*\\?\\(\\)\\{\\}\\^\\$\\^\\&\\-\\~", // meta
+        "\\|\\/\\:\\@\\!\\;\\ \\_", // other ASCII non-alphanumerics
         "\\x41\\x0a", // hex literal
         "\\x{1f600}", // hex literal with brace
         "aはb", // unicode literal
@@ -1163,6 +1165,12 @@ test "parse errors" {
         },
         .{
             .pattern = "\\Z0B",
+            .tag = .escape_invalid,
+            .start = 1,
+            .end = 2,
+        },
+        .{
+            .pattern = "\\<",
             .tag = .escape_invalid,
             .start = 1,
             .end = 2,

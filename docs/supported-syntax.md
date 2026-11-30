@@ -121,6 +121,7 @@ Escaped literals:
 \( \) \[ \]    escaped delimiters
 \{ \} \^ \$    escaped delimiters
 \# \& \- \~    escaped literals
+\| \/ \  ...   any other ASCII byte except letters, digits, \< and \>
 
 Character class elements:
 x              single literal byte (or Unicode scalar in u mode)
