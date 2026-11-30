@@ -69,7 +69,7 @@ fn compileAst(c: *Compiler, ast: *Ast) Error!*Program {
     frag = c.cat(frag, try c.cap(1));
     _ = c.cat(frag, try c.state(.match));
 
-    if (builtin.mode == .debug) {
+    if (builtin.optimize.runtimeSafety()) {
         assert(c.matcher_count == countMatcherStates(c.states.items));
     }
 
@@ -88,7 +88,7 @@ fn compileAst(c: *Compiler, ast: *Ast) Error!*Program {
 }
 
 fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!Frag {
-    const runtime_safety = std.lang.Optimize.runtimeSafety(builtin.optimize);
+    const runtime_safety = builtin.optimize.runtimeSafety();
     if (runtime_safety) {
         c.depth += 1;
         assert(c.depth <= maxCallDepth(c.max_nest_depth));
