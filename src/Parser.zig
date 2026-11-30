@@ -546,16 +546,18 @@ fn parseRepetition(
             .plus => .one_or_more,
             .range => b: {
                 const span_start = p.offset - 1; // asserted to be valid at top of function
-                const min = try p.parseDecimal();
-                if (p.eatIf('}')) {
-                    break :b .{ .exactly = min.value };
+                // If a `}` is found, every error below is about the count's format.
+                if (std.mem.findScalarPos(u8, p.pattern, p.offset, '}') == null) {
+                    const span: Span = .{ .start = span_start, .end = p.pattern.len };
+                    return p.errAt(.repeat_count_not_closed, span);
                 }
+                const min = try p.parseDecimal();
+                if (p.eatIf('}')) break :b .{ .exactly = min.value };
                 if (!p.eatIf(',')) return p.errAt(.repeat_count_format_invalid, p.spanFrom(span_start));
                 if (p.eatIf('}')) break :b .{ .at_least = min.value };
-                if (p.atEnd()) return p.errAt(.repeat_count_not_closed, p.spanFrom(span_start));
                 const max = try p.parseDecimal();
                 if (max.value < min.value) return p.errWithAuxAt(.repeat_size_invalid, max.span, min.span);
-                if (!p.eatIf('}')) return p.errAt(.repeat_count_not_closed, p.spanFrom(span_start));
+                if (!p.eatIf('}')) return p.errAt(.repeat_count_format_invalid, p.spanFrom(span_start));
                 break :b .{ .between = .{ .min = min.value, .max = max.value } };
             },
         };
@@ -616,9 +618,8 @@ fn parseClass(p: *Parser) !Node {
     assert(p.prev() == '[');
     const class_start = p.class_items.items.len;
     var last_item_span: Span = undefined;
-    const cls_negated = p.eatIf('^');
-
     const cls_span_start = p.offset - 1; // asserted p.prev() == '['
+    const cls_negated = p.eatIf('^');
     while (p.eat()) |c| {
         const class_len = p.class_items.items[class_start..].len;
         if (c == ']' and class_len > 0) break;
@@ -1124,6 +1125,18 @@ test "parse errors" {
             .end = 3,
         },
         .{
+            .pattern = "a{",
+            .tag = .repeat_count_not_closed,
+            .start = 1,
+            .end = 2,
+        },
+        .{
+            .pattern = "a{5",
+            .tag = .repeat_count_not_closed,
+            .start = 1,
+            .end = 3,
+        },
+        .{
             .pattern = "a{5,",
             .tag = .repeat_count_not_closed,
             .start = 1,
@@ -1207,6 +1220,12 @@ test "parse errors" {
             .tag = .class_not_closed,
             .start = 0,
             .end = 1,
+        },
+        .{
+            .pattern = "[^a",
+            .tag = .class_not_closed,
+            .start = 0,
+            .end = 3,
         },
         .{
             .pattern = "[a-",
