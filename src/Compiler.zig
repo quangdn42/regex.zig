@@ -31,6 +31,7 @@ const Error = error{Compile} || Allocator.Error;
 /// Resources allocated are owned by Program after compilation is done, and caller is expected
 /// to call Program.deinit() to free them.
 pub fn compile(gpa: Allocator, pattern: []const u8, options: TopLevelOptions) !*Program {
+    const max_states = try getMaxState(options.limits.max_states, options.diag);
     var parser: Parser = .init(gpa, pattern, .{
         .max_repeat = options.limits.max_repeat,
         .max_nest_depth = options.limits.max_nest_depth,
@@ -42,7 +43,7 @@ pub fn compile(gpa: Allocator, pattern: []const u8, options: TopLevelOptions) !*
         .arena = .init(gpa),
         .tmp_arena = .init(gpa),
         .flags = options.syntax,
-        .max_states = try getMaxState(options.limits.max_states, options.diag),
+        .max_states = max_states,
         .max_nest_depth = options.limits.max_nest_depth,
         .diag = options.diag,
     };
