@@ -15,15 +15,16 @@ tmp_arena: std.heap.ArenaAllocator,
 /// See `Program.matcher_count`.
 matcher_count: u32 = 0,
 
-/// Mutable syntax flags during parsing
+/// The syntax flags in effect while compiling.
 flags: SyntaxFlags,
-/// Hard limit on state count
+/// See `Limits.max_states`, or the most that `PatchList` can address.
 max_states: usize,
-/// Bounds the recursion in `compileNode`.
+/// `Limits.max_nest_depth`, which the parser enforces. Bounds the recursion in
+/// `compileNode`.
 max_nest_depth: u32,
 /// The number of `compileNode` calls in progress.
 depth: u32 = 0,
-/// Diagnostics
+/// Owned by the caller. `err` records why compilation failed here.
 diag: ?*Diagnostics,
 
 const Error = error{Compile} || Allocator.Error;
