@@ -626,8 +626,10 @@ fn parseClass(p: *Parser) !Node {
         var item_span_start = p.offset - 1;
         const item: Class.Item = item: {
             if (c == '-') {
-                // Range item
-                if (class_len == 0 or p.peek() == null or p.peek().? == ']') {
+                // Range item, unless `-` is first, last, or follows a range as in `[a-c-e]`.
+                if (class_len == 0 or p.peek() == null or p.peek().? == ']' or
+                    p.class_items.getLast() == .range)
+                {
                     break :item .{ .literal = .verbatim('-') };
                 }
                 const top = p.class_items.pop().?;
@@ -993,6 +995,7 @@ test "parse to string round trip" {
         // character class
         "a[]]b_&&_a[\\]]b",
         "a[-]b_&&_a[c-]_&&_[-c]_&&_a[\\-]b_&&_a[^-]",
+        "[a-c-e]",
         "a[^]b]c_&_a[^\\]b]c",
         "a[[:alpha:]]",
         "b[[:^alnum:]]",
