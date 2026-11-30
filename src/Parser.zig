@@ -722,12 +722,10 @@ fn parseHex(p: *Parser) !Ast.Literal {
 /// Parses hex digits from the current cursor up to `end_pos`.
 /// On success, the cursor is advanced to `end_pos`.
 fn parseHexValue(p: *Parser, end_pos: usize) !u21 {
-    const start = p.offset;
-    const length = end_pos - start;
-    if (length == 0 or length > 6) {
-        return p.errAt(.escape_hex_value_invalid, .{ .start = start, .end = end_pos });
-    }
-    var value: u21 = 0;
+    const span: Span = .{ .start = p.offset, .end = end_pos };
+    if (span.start == span.end) return p.errAt(.escape_hex_value_invalid, span);
+    // value is at most 0x10FFFF before each digit, so `value * 16 + 15` fits into u32.
+    var value: u32 = 0;
     for (p.pattern[p.offset..end_pos]) |c| {
         p.offset += 1;
         const d = switch (c) {
@@ -736,12 +734,12 @@ fn parseHexValue(p: *Parser, end_pos: usize) !u21 {
             'A'...'F' => c - 'A' + 10,
             else => return p.err(.escape_hex_digit_invalid),
         };
-        value = (value << 4) | d;
+        value = value * 16 + d;
+        if (value > 0x10FFFF) return p.errAt(.escape_hex_value_invalid, span);
     }
-    if (!std_unicode.utf8ValidCodepoint(value)) {
-        return p.errAt(.escape_hex_value_invalid, .{ .start = start, .end = end_pos });
-    }
-    return value;
+    const scalar: u21 = @intCast(value);
+    if (!std_unicode.utf8ValidCodepoint(scalar)) return p.errAt(.escape_hex_value_invalid, span);
+    return scalar;
 }
 
 fn parseEscapeLiteral(p: *Parser, c: u8) !?Ast.Literal {
@@ -1016,6 +1014,8 @@ test "parse to string round trip" {
     for (patterns) |pattern| {
         try expectParseOk(gpa, pattern, pattern);
     }
+    // Any number of digits, as in Go and Rust.
+    try expectParseOk(gpa, "\\x{000000041}", "\\x{41}");
 }
 
 test "parse to []byte round trip" {
@@ -1210,6 +1210,13 @@ test "parse errors" {
         },
         .{
             .pattern = "\\x{110000}",
+            .tag = .escape_hex_value_invalid,
+            .start = 3,
+            .end = 9,
+        },
+        .{
+            // Would wrap to `A` in a u21.
+            .pattern = "\\x{200041}",
             .tag = .escape_hex_value_invalid,
             .start = 3,
             .end = 9,
