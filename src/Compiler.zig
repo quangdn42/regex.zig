@@ -6,7 +6,8 @@ const Compiler = @This();
 states: ArrayList(State) = .empty,
 transitions: ArrayList(Transition) = .empty,
 branches: ArrayList(StateId) = .empty,
-arena: std.heap.ArenaAllocator,
+/// Grows the three lists above, so each outgrown buffer is freed as it grows.
+gpa: Allocator,
 
 byte_cls: ranges_mod.ByteClassBuilder = .empty,
 scalar_cls: ranges_mod.ScalarClassBuilder = .empty,
@@ -41,23 +42,29 @@ pub fn compile(gpa: Allocator, pattern: []const u8, options: TopLevelOptions) !*
     var ast = try parser.parse();
     defer ast.deinit();
     var compiler: Compiler = .{
-        .arena = .init(gpa),
+        .gpa = gpa,
         .tmp_arena = .init(gpa),
         .flags = options.syntax,
         .max_states = max_states,
         .max_nest_depth = options.limits.max_nest_depth,
         .diag = options.diag,
     };
-    errdefer compiler.arena.deinit();
-    defer compiler.tmp_arena.deinit();
+    defer compiler.deinit();
     return compiler.compileAst(&ast);
+}
+
+/// After a successful compile the lists have moved into Program, so this frees only
+/// the scratch arena.
+fn deinit(c: *Compiler) void {
+    c.states.deinit(c.gpa);
+    c.transitions.deinit(c.gpa);
+    c.branches.deinit(c.gpa);
+    c.tmp_arena.deinit();
 }
 
 /// Compile a parsed AST into a Program. Compilation moves capture metadata out of `ast`
 /// into Program.
 fn compileAst(c: *Compiler, ast: *Ast) Error!*Program {
-    const a = c.arena.allocator();
-
     // PatchList uses state id 0 as the dangling sentinel, so the start capture for
     // the whole match at id 0 must stay outside normal Frag patching.
     const start_capture = try c.emitState(.{ .capture = .{ .slot = 0, .out = 0 } });
@@ -73,16 +80,22 @@ fn compileAst(c: *Compiler, ast: *Ast) Error!*Program {
         assert(c.matcher_count == countMatcherStates(c.states.items));
     }
 
+    // Shrink while the lists still own their buffers, so `compile` frees them if this
+    // or `create` fails, and nothing fails after they move into Program.
+    const a = c.gpa;
+    try c.states.shrinkToLen(a);
+    try c.transitions.shrinkToLen(a);
+    try c.branches.shrinkToLen(a);
     const prog = try a.create(Program);
     prog.* = .{
-        .states = try c.states.toOwnedSlice(a),
-        .transitions = try c.transitions.toOwnedSlice(a),
-        .branches = try c.branches.toOwnedSlice(a),
+        .states = c.states.toOwnedSliceAssert(),
+        .transitions = c.transitions.toOwnedSliceAssert(),
+        .branches = c.branches.toOwnedSliceAssert(),
         // Important that we move capture_info **after** fallible actions above, so it
         // can be cleaned up by `ast.deinit` in the fail path.
         .capture_info = ast.capture_info.move(),
         .matcher_count = c.matcher_count,
-        .arena = c.arena,
+        .gpa = a,
     };
     return prog;
 }
@@ -97,7 +110,6 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
         c.depth -= 1;
     };
 
-    const a = c.arena.allocator();
     const cls_a = c.tmp_arena.allocator();
     const node = ast.nodes[node_index];
     switch (node) {
@@ -210,7 +222,7 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
                     // The branches may add branch lists of their own, such as a nested
                     // alternation, so this one takes its slots before compiling them.
                     const start = c.branches.items.len;
-                    try c.branches.resize(a, start + alt.len);
+                    try c.branches.resize(c.gpa, start + alt.len);
 
                     var frag = try c.state(.{
                         .alt = .{ .start = @intCast(start), .len = @intCast(alt.len) },
@@ -331,7 +343,7 @@ fn maxCallDepth(max_nest_depth: u32) u64 {
 fn emitState(c: *Compiler, s: State) !StateId {
     try c.checkStateLimit();
     const id: StateId = @intCast(c.states.items.len);
-    try c.states.append(c.arena.allocator(), s);
+    try c.states.append(c.gpa, s);
     switch (s) {
         .byte_range, .sparse, .fail, .match => c.matcher_count += 1,
         .empty, .capture, .assert, .alt, .alt2 => {},
@@ -484,7 +496,7 @@ fn compileByteClass(c: *Compiler, ranges: []const ByteRange) !Frag {
         else => {
             const start = c.transitions.items.len;
             for (ranges) |range| {
-                try c.transitions.append(c.arena.allocator(), .{
+                try c.transitions.append(c.gpa, .{
                     .from = range.from,
                     .to = range.to,
                     .out = 0,
@@ -511,7 +523,7 @@ fn compileScalarClass(c: *Compiler, ranges: []const ScalarRange) !Frag {
         var seqs = utf8.Sequences.init(range);
         while (seqs.next()) |seq| {
             const branch = try c.compileUtf8Sequence(seq);
-            try c.branches.append(c.arena.allocator(), branch.id);
+            try c.branches.append(c.gpa, branch.id);
             outs = outs.append(c, branch.outs);
         }
     }

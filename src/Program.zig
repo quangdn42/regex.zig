@@ -11,7 +11,8 @@ states: []const State,
 transitions: []const State.Transition,
 /// See State.alt.
 branches: []const State.Id,
-arena: std.heap.ArenaAllocator,
+/// Owns the Program and the three slices above.
+gpa: std.mem.Allocator,
 
 /// Useful to determine the upper bound of allocated ThreadList size.
 matcher_count: u32,
@@ -19,7 +20,10 @@ capture_info: CaptureInfo,
 
 pub fn deinit(p: *Program) void {
     p.capture_info.deinit();
-    p.arena.deinit();
+    p.gpa.free(p.states);
+    p.gpa.free(p.transitions);
+    p.gpa.free(p.branches);
+    p.gpa.destroy(p);
 }
 
 pub fn literalPrefix(p: *const Program) ?u8 {
