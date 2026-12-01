@@ -22,26 +22,55 @@ next_states: ThreadList,
 visited_epsilons: GenerationSet(u32),
 scratch_slots: []?Offset,
 stack: EpsilonStack,
-arena: std.heap.ArenaAllocator,
+/// The one allocation holding every buffer above, carved by a `FixedBufferAllocator`.
+buffer: []align(@alignOf(StateId)) u8,
+gpa: Allocator,
 
 pub fn init(gpa: Allocator, prog: *const Program) !Vm {
     const state_count: u32 = @intCast(prog.states.len);
     const slot_count: u32 = @as(u32, prog.capture_info.count) * 2;
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    const a = arena.allocator();
-    return .{
+
+    // Every buffer holds items aligned like `StateId`, so they pack without padding and
+    // this sum is exactly what the inits below take.
+    comptime {
+        for ([_]type{ ?Offset, u32, EpsilonStack.Frame }) |T| {
+            assert(@alignOf(T) == @alignOf(StateId));
+        }
+    }
+    const bytes = bytes: {
+        const states: usize = state_count;
+        const matchers: usize = prog.matcher_count;
+        const slots: usize = slot_count;
+        const thread_list = (states + matchers) * @sizeOf(StateId) +
+            matchers * slots * @sizeOf(?Offset);
+        break :bytes 2 * thread_list +
+            states * (@sizeOf(u32) + @sizeOf(EpsilonStack.Frame)) +
+            slots * @sizeOf(?Offset);
+    };
+
+    const buffer = try gpa.alignedAlloc(u8, .of(StateId), bytes);
+    // The buffer fits exactly what the inits take, so an allocation failing from it is a
+    // bug in `bytes`, not a lack of memory.
+    errdefer unreachable;
+    var fba: std.heap.FixedBufferAllocator = .init(buffer);
+    const a = fba.allocator();
+
+    const vm: Vm = .{
         .prog = prog,
         .current_states = try .init(a, state_count, prog.matcher_count, slot_count),
         .next_states = try .init(a, state_count, prog.matcher_count, slot_count),
         .visited_epsilons = try .init(a, state_count),
         .stack = try .init(a, state_count),
         .scratch_slots = try initSlots(a, slot_count),
-        .arena = arena,
+        .buffer = buffer,
+        .gpa = gpa,
     };
+    assert(fba.end_index == buffer.len);
+    return vm;
 }
 
 pub fn deinit(vm: *Vm) void {
-    vm.arena.deinit();
+    vm.gpa.free(vm.buffer);
 }
 
 /// The main matching loop.
