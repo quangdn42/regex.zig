@@ -13,11 +13,14 @@ indices: []Node.Index,
 /// It tracks the total capture count plus optional name lookup in both directions.
 capture_info: CaptureInfo,
 class_items: []Class.Item,
-arena: std.heap.ArenaAllocator,
+/// The one allocation holding the lists above, along with the parser's scratch lists.
+/// The parser keeps every list in it at Node's alignment.
+buffer: []align(@alignOf(Node)) u8,
+gpa: std.mem.Allocator,
 
 pub fn deinit(ast: *Ast) void {
     ast.capture_info.deinit();
-    ast.arena.deinit();
+    ast.gpa.free(ast.buffer);
 }
 
 pub const Node = union(enum) {

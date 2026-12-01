@@ -8,7 +8,9 @@ nodes: ArrayList(Node) = .empty,
 indices: ArrayList(Node.Index) = .empty,
 class_items: ArrayList(Class.Item) = .empty,
 capture_info: CaptureInfo.Builder,
-arena: ArenaAllocator,
+gpa: Allocator,
+/// Backs every list above; see `reserve`.
+buffer: []align(@alignOf(Node)) u8 = &.{},
 
 /// Stack-shaped scratch pool for concat builders. Each active concat is the tail
 /// slice starting at a saved index. When a concat is finalized, its content at
@@ -29,23 +31,26 @@ options: Options,
 
 pub const Error = error{Parse} || Allocator.Error;
 
+/// Holds `u32` offsets rather than `usize` and `Span`, so it is 4-aligned like every other
+/// list in the parse buffer. `Ast` can then type the buffer by Node's alignment and the
+/// buffer needs no padding between lists.
 const Frame = union(enum) {
     /// When a group is encountered, the parent concat's start index is pushed to the stack,
     /// and a new concat is marked to parse the group. When the group concat is finished,
     /// the parent concat is resumed and receives the group concat as child.
     concat: struct {
         /// The start index of this concat in the `Parser.concat` pool.
-        start: usize,
+        start: u32,
         /// The kind of group being parsed. Even though it is not metadata of the parent
         /// concat, this is a natural place to store it.
         group_kind: Ast.Group.Kind,
-        /// Span of the opening `(`, mostly used for unclosed-group diagnostics.
-        opener_span: Span,
+        /// Offset of the opening `(`, for unclosed-group diagnostics.
+        opener: u32,
     },
     /// When a `|` is encountered, the in-progress concat is finalized as a branch of the
     /// current alternation if one exists on top of the stack; otherwise, a new alternation
     /// is marked and pushed to the stack.
-    alt: usize,
+    alt: u32,
 };
 
 pub const Options = struct {
@@ -70,7 +75,7 @@ pub fn init(gpa: Allocator, pattern: []const u8, options: Options) Parser {
     return .{
         .pattern = pattern,
         .offset = 0,
-        .arena = .init(gpa),
+        .gpa = gpa,
         .capture_info = .init(gpa),
         .options = options,
     };
@@ -84,7 +89,7 @@ pub fn parse(p: *Parser) Error!Ast {
     }
     errdefer {
         p.capture_info.deinit();
-        p.arena.deinit();
+        p.gpa.free(p.buffer);
     }
     const capacity: Capacity = .init(p.pattern, p.options.max_nest_depth);
     try p.reserve(capacity);
@@ -115,13 +120,14 @@ pub fn parse(p: *Parser) Error!Ast {
     assert(p.indices.items.len < p.nodes.items.len);
     assert(p.nest_depth == 0);
 
-    // The arena owns the lists, so the AST takes their items as they are.
+    // The buffer owns the lists, so the AST takes their items as they are.
     return .{
         .nodes = p.nodes.items,
         .indices = p.indices.items,
         .class_items = p.class_items.items,
         .capture_info = try p.capture_info.finalize(),
-        .arena = p.arena,
+        .buffer = p.buffer,
+        .gpa = p.gpa,
     };
 }
 
@@ -199,16 +205,16 @@ const Capacity = struct {
     }
 };
 
-/// Reserves every list in `capacity` in one arena allocation. The lists are laid out
-/// in order of decreasing alignment, so each one starts aligned without padding.
+/// Reserves every list in `capacity` in one allocation. Every list is 4-aligned, so
+/// they pack in any order without padding.
 fn reserve(p: *Parser, capacity: Capacity) Allocator.Error!void {
-    comptime assert(@alignOf(Frame) >= @alignOf(Node));
-    comptime assert(@alignOf(Node) >= @alignOf(Class.Item));
-    comptime assert(@alignOf(Class.Item) >= @alignOf(Node.Index));
+    comptime {
+        for ([_]type{ Frame, Node, Class.Item, Node.Index }) |T| assert(@alignOf(T) == @alignOf(Node));
+    }
 
-    const buffer = try p.arena.allocator().alignedAlloc(u8, .of(Frame), capacity.bufferLen());
+    p.buffer = try p.gpa.alignedAlloc(u8, .of(Node), capacity.bufferLen());
 
-    var rest: []u8 = buffer;
+    var rest: []u8 = p.buffer;
     p.stack = .initBuffer(carve(Frame, &rest, capacity.stack));
     p.nodes = .initBuffer(carve(Node, &rest, capacity.nodes));
     p.class_items = .initBuffer(carve(Class.Item, &rest, capacity.class_items));
@@ -249,15 +255,15 @@ fn appendLeaf(p: *Parser, node: Node) void {
     p.concat.appendAssumeCapacity(p.addNode(node));
 }
 
-fn newConcat(p: *Parser) usize {
-    return p.concat.items.len;
+fn newConcat(p: *Parser) u32 {
+    return @intCast(p.concat.items.len);
 }
 
-fn newAlt(p: *Parser) usize {
-    return p.alt.items.len;
+fn newAlt(p: *Parser) u32 {
+    return @intCast(p.alt.items.len);
 }
 
-fn finishConcat(p: *Parser, start: usize) Node.Index {
+fn finishConcat(p: *Parser, start: u32) Node.Index {
     const concat_items = p.concat.items[start..];
     const concat_node: Node = .{ .concat = .{
         .start = @intCast(p.indices.items.len),
@@ -268,7 +274,7 @@ fn finishConcat(p: *Parser, start: usize) Node.Index {
     return p.addNode(concat_node);
 }
 
-fn finishAlt(p: *Parser, start: usize) Node.Index {
+fn finishAlt(p: *Parser, start: u32) Node.Index {
     const alt_items = p.alt.items[start..];
     const alt_node: Node = .{ .alternation = .{
         .start = @intCast(p.indices.items.len),
@@ -279,7 +285,7 @@ fn finishAlt(p: *Parser, start: usize) Node.Index {
     return p.addNode(alt_node);
 }
 
-fn pushAlt(p: *Parser, cur_concat: usize) usize {
+fn pushAlt(p: *Parser, cur_concat: u32) u32 {
     assert(p.prev() == '|');
 
     const concat_index = p.finishConcat(cur_concat);
@@ -296,7 +302,7 @@ fn pushAlt(p: *Parser, cur_concat: usize) usize {
     return p.newConcat();
 }
 
-fn pushGroup(p: *Parser, cur_concat: usize) !usize {
+fn pushGroup(p: *Parser, cur_concat: u32) !u32 {
     assert(p.prev() == '(');
     const opener_span = p.prevSpan();
     const group_kind = try p.parseGroupKind(opener_span);
@@ -315,7 +321,7 @@ fn pushGroup(p: *Parser, cur_concat: usize) !usize {
             // shelf cur_concat and create new concat to parse group
             p.stack.appendAssumeCapacity(.{ .concat = .{
                 .start = cur_concat,
-                .opener_span = opener_span,
+                .opener = @intCast(opener_span.start),
                 .group_kind = kind,
             } });
             p.nest_depth += 1;
@@ -324,7 +330,7 @@ fn pushGroup(p: *Parser, cur_concat: usize) !usize {
     }
 }
 
-fn popGroup(p: *Parser, cur_concat: usize) !usize {
+fn popGroup(p: *Parser, cur_concat: u32) !u32 {
     assert(p.prev() == ')');
     const stack_top = p.stack.pop() orelse return p.err(.group_close_unexpected);
     switch (stack_top) {
@@ -364,7 +370,7 @@ fn popGroup(p: *Parser, cur_concat: usize) !usize {
 /// This is called when the parser has reached the end. There are only two valid scenarios:
 /// either the stack is empty or there is only one alternation builder on the stack.
 /// Otherwise an error is returned.
-fn popGroupAtEnd(p: *Parser, cur_concat: usize) !void {
+fn popGroupAtEnd(p: *Parser, cur_concat: u32) !void {
     if (p.stack.items.len > 1) {
         return p.errAt(.group_not_closed, p.unclosedGroupSpan());
     }
@@ -376,7 +382,7 @@ fn popGroupAtEnd(p: *Parser, cur_concat: usize) !void {
     };
 
     switch (stack_top) {
-        .concat => |concat| return p.errAt(.group_not_closed, concat.opener_span),
+        .concat => |concat| return p.errAt(.group_not_closed, openerSpan(concat.opener)),
         .alt => |cur_alt| {
             // valid state: current concat is a branch of alternation
             const concat_index = p.finishConcat(cur_concat);
@@ -530,7 +536,7 @@ fn parseFlag(c: u8) Ast.Flags.Item {
 
 fn parseRepetition(
     p: *Parser,
-    cur_concat: usize,
+    cur_concat: u32,
     kind: enum { star, plus, question, range },
 ) !void {
     assert(p.prev() == '*' or p.prev() == '+' or p.prev() == '?' or p.prev() == '{');
@@ -836,12 +842,16 @@ fn spanFrom(p: *Parser, start: usize) Span {
     return .{ .start = start, .end = p.offset };
 }
 
+fn openerSpan(opener: u32) Span {
+    return .{ .start = opener, .end = opener + 1 };
+}
+
 fn unclosedGroupSpan(p: *Parser) Span {
     var i = p.stack.items.len;
     while (i > 0) {
         i -= 1;
         switch (p.stack.items[i]) {
-            .concat => |concat| return concat.opener_span,
+            .concat => |concat| return openerSpan(concat.opener),
             .alt => {},
         }
     }
@@ -1500,7 +1510,6 @@ test "parse errors for unsupported group syntax" {
 const std = @import("std");
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const ArrayList = std.ArrayList;
 const hash_map = std.hash_map;
 const std_unicode = std.unicode;
