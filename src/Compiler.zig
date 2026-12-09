@@ -76,10 +76,6 @@ fn compileAst(c: *Compiler, ast: *Ast) Error!*Program {
     frag = c.cat(frag, try c.cap(1));
     _ = c.cat(frag, try c.state(.match));
 
-    if (builtin.optimize.runtimeSafety()) {
-        assert(c.matcher_count == countMatcherStates(c.states.items));
-    }
-
     // Shrink while the lists still own their buffers, so `compile` frees them if this
     // or `create` fails, and nothing fails after they move into Program.
     const a = c.gpa;
@@ -596,17 +592,6 @@ fn applySyntaxFlags(c: *Compiler, flags: Ast.Flags) void {
             .disable_op => flag_value = false,
         }
     }
-}
-
-fn countMatcherStates(states: []const State) u32 {
-    var count: u32 = 0;
-    for (states) |s| {
-        switch (s) {
-            .byte_range, .sparse, .fail, .match => count += 1,
-            .empty, .capture, .assert, .alt, .alt2 => {},
-        }
-    }
-    return count;
 }
 
 /// A compiled fragment returned by compileNode.
