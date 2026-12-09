@@ -7,6 +7,8 @@ const ranges = @import("../ranges.zig");
 const table = @import("case_fold_table.zig");
 
 pub const unicode_version = table.unicode_version;
+/// The most members of one fold cycle.
+pub const max_group_len = table.max_group_len;
 
 pub const even_odd: i22 = 1;
 pub const odd_even: i22 = -1;

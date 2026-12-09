@@ -140,30 +140,38 @@ pub fn RangeSet(comptime kind: Kind) type {
             self.canonical = false;
         }
 
-        /// Appends `range` and its simple case fold equivalents.
-        pub fn appendFolded(self: *Self, gpa: Allocator, range: T) !void {
+        /// Adds the simple case fold equivalents of every member.
+        pub fn foldCase(self: *Self, gpa: Allocator) !void {
             switch (kind) {
                 .byte => {
-                    try self.append(gpa, range);
-                    try range.appendAsciiFold(gpa, self);
+                    // ASCII folding pairs each letter with its other case, so one step
+                    // reaches every equivalent.
+                    for (0..self.ranges.items.len) |index| {
+                        const range = self.ranges.items[index];
+                        try range.appendAsciiFold(gpa, self);
+                    }
                 },
                 .utf8_scalar => {
-                    self.canonicalize();
-                    const prefix_len = self.ranges.items.len;
-                    if (self.prefixContains(prefix_len, range)) return;
-
-                    try self.append(gpa, range);
-
-                    var cursor = prefix_len;
-                    while (cursor < self.ranges.items.len) : (cursor += 1) {
-                        const current = self.ranges.items[cursor];
-                        var it = case_fold.Iterator.init(.init(current.from, current.to));
-                        while (it.next()) |folded| {
-                            if (!self.suffixContains(prefix_len, folded)) {
-                                try self.append(gpa, folded);
+                    // Each pass takes one fold step. A fold cycle has at most
+                    // `max_group_len` members, so one step fewer reaches every member,
+                    // and the pass after that appends nothing.
+                    for (0..case_fold.max_group_len) |_| {
+                        // Sorted disjoint ranges overlap at most `len + entries.len` table
+                        // entries, and each overlap appends at most one range.
+                        self.canonicalize();
+                        const len = self.ranges.items.len;
+                        for (0..len) |index| {
+                            var it: case_fold.Iterator = .init(self.ranges.items[index]);
+                            while (it.next()) |folded| {
+                                if (!self.prefixContains(len, folded)) {
+                                    try self.append(gpa, folded);
+                                }
                             }
                         }
+                        // Appending nothing means the set is closed under folding.
+                        if (self.ranges.items.len == len) return;
                     }
+                    unreachable;
                 },
             }
         }
@@ -173,14 +181,6 @@ pub fn RangeSet(comptime kind: Kind) type {
             const prefix = self.ranges.items[0..prefix_len];
             const index = std.sort.binarySearch(T, prefix, range.from, orderValueToRange) orelse return false;
             return range.to <= prefix[index].to;
-        }
-
-        /// Returns true when any appended suffix range fully contains `range`.
-        fn suffixContains(self: *const Self, prefix_len: usize, range: T) bool {
-            for (self.ranges.items[prefix_len..]) |candidate| {
-                if (candidate.from <= range.from and range.to <= candidate.to) return true;
-            }
-            return false;
         }
 
         fn orderValueToRange(value: kind.Value(), range: T) std.math.Order {
@@ -371,19 +371,13 @@ pub fn ClassBuilder(comptime kind: Kind) type {
             self.tmp.clear();
         }
 
-        /// Appends `range` to the main set, optionally adding simple case-fold
-        /// equivalents before any later negation.
-        pub fn appendRange(self: *Self, gpa: Allocator, range: T, fold: bool) !void {
-            if (fold) {
-                try self.set.appendFolded(gpa, range);
-            } else {
-                try self.set.append(gpa, range);
-            }
+        pub fn appendRange(self: *Self, gpa: Allocator, range: T) !void {
+            try self.set.append(gpa, range);
         }
 
         pub fn appendDotClass(self: *Self, gpa: Allocator, matches_nl: bool) !void {
             if (matches_nl) {
-                try self.appendRange(gpa, .full(), false);
+                try self.appendRange(gpa, .full());
                 return;
             }
 
@@ -419,24 +413,18 @@ pub fn ClassBuilder(comptime kind: Kind) type {
             negated: bool,
             fold: bool,
         ) !void {
-            if (!negated) {
-                for (ranges) |r| {
-                    try self.appendRange(gpa, .fromBytes(r.from, r.to), fold);
-                }
-                return;
-            }
-
             self.tmp.clear();
             for (ranges) |r| {
-                const converted: T = .fromBytes(r.from, r.to);
-                if (fold) {
-                    try self.tmp.appendFolded(gpa, converted);
-                } else {
-                    try self.tmp.append(gpa, converted);
-                }
+                try self.tmp.append(gpa, .fromBytes(r.from, r.to));
             }
-            try self.tmp.negate(gpa);
+            if (fold) try self.tmp.foldCase(gpa);
+            if (negated) try self.tmp.negate(gpa);
             try self.set.appendSlice(gpa, self.tmp.slice());
+        }
+
+        /// Adds the simple case fold equivalents of every range appended so far.
+        pub fn foldCase(self: *Self, gpa: Allocator) !void {
+            try self.set.foldCase(gpa);
         }
 
         pub fn negate(self: *Self, gpa: Allocator) !void {
@@ -540,12 +528,13 @@ test "ClassBuilder.appendByteRanges folds before local negation" {
     });
 }
 
-test "ClassBuilder.appendRange emits Unicode simple fold closure" {
+test "ClassBuilder.foldCase emits Unicode simple fold closure" {
     const a = testing.allocator;
     var builder: ScalarClassBuilder = .empty;
     defer builder.deinit(a);
 
-    try builder.appendRange(a, .init('J', 'L'), true);
+    try builder.appendRange(a, .init('J', 'L'));
+    try builder.foldCase(a);
 
     try expectRanges(.utf8_scalar, builder.slice(), &.{
         .init('J', 'L'),
@@ -554,27 +543,30 @@ test "ClassBuilder.appendRange emits Unicode simple fold closure" {
     });
 }
 
-test "ClassBuilder.appendRange uses canonical prefix to skip closed folds" {
+test "ClassBuilder.foldCase reaches every member of a four-member cycle" {
     const a = testing.allocator;
     var builder: ScalarClassBuilder = .empty;
     defer builder.deinit(a);
 
-    try builder.appendRange(a, .init('K', 'K'), true);
-    try builder.appendRange(a, .init('K', 'K'), true);
+    // U+0345 is three steps from U+1FBE: U+0345 -> U+0399 -> U+03B9 -> U+1FBE.
+    try builder.appendRange(a, .init(0x0345, 0x0345));
+    try builder.foldCase(a);
 
     try expectRanges(.utf8_scalar, builder.slice(), &.{
-        .init('K', 'K'),
-        .init('k', 'k'),
-        .init(0x212a, 0x212a),
+        .init(0x0345, 0x0345),
+        .init(0x0399, 0x0399),
+        .init(0x03b9, 0x03b9),
+        .init(0x1fbe, 0x1fbe),
     });
 }
 
-test "ClassBuilder.appendRange folds even odd table entries" {
+test "ClassBuilder.foldCase folds even odd table entries" {
     const a = testing.allocator;
     var builder: ScalarClassBuilder = .empty;
     defer builder.deinit(a);
 
-    try builder.appendRange(a, .init(0x0100, 0x0100), true);
+    try builder.appendRange(a, .init(0x0100, 0x0100));
+    try builder.foldCase(a);
 
     try expectRanges(.utf8_scalar, builder.slice(), &.{
         .init(0x0100, 0x0101),

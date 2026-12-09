@@ -120,7 +120,8 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
                     return c.compileUtf8Sequence(.fromCodePoint(cp));
 
                 c.scalar_cls.clear();
-                try c.scalar_cls.appendRange(cls_a, .init(cp, cp), true);
+                try c.scalar_cls.appendRange(cls_a, .init(cp, cp));
+                try c.scalar_cls.foldCase(cls_a);
                 return c.compileScalarClass(c.scalar_cls.slice());
             } else {
                 const byte = lit.byte() orelse switch (lit.spelling) {
@@ -131,7 +132,8 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
                 if (!c.flags.case_insensitive) return c.byteRange(.init(byte, byte));
 
                 c.byte_cls.clear();
-                try c.byte_cls.appendRange(cls_a, .init(byte, byte), true);
+                try c.byte_cls.appendRange(cls_a, .init(byte, byte));
+                try c.byte_cls.foldCase(cls_a);
                 return c.compileByteClass(c.byte_cls.slice());
             }
         },
@@ -163,6 +165,8 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
                 for (ast.classItems(cls)) |item| {
                     try c.appendScalarClassItem(cls_a, item);
                 }
+                // Fold once per class, not per item, since each fold sorts the whole set.
+                if (c.flags.case_insensitive) try c.scalar_cls.foldCase(cls_a);
                 if (cls.negated) try c.scalar_cls.negate(cls_a);
                 return c.compileScalarClass(c.scalar_cls.slice());
             } else {
@@ -170,6 +174,7 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
                 for (ast.classItems(cls)) |item| {
                     try c.appendByteClassItem(cls_a, item);
                 }
+                if (c.flags.case_insensitive) try c.byte_cls.foldCase(cls_a);
                 if (cls.negated) try c.byte_cls.negate(cls_a);
                 return c.compileByteClass(c.byte_cls.slice());
             }
@@ -466,12 +471,12 @@ fn appendByteClassItem(c: *Compiler, gpa: Allocator, item: Ast.Class.Item) !void
     switch (item) {
         .literal => |lit| {
             const byte = lit.byte() orelse return c.err(.unicode_in_byte_mode);
-            try c.byte_cls.appendRange(gpa, .init(byte, byte), fold);
+            try c.byte_cls.appendRange(gpa, .init(byte, byte));
         },
         .range => |r| {
             const from = r.from.byte() orelse return c.err(.unicode_in_byte_mode);
             const to = r.to.byte() orelse return c.err(.unicode_in_byte_mode);
-            try c.byte_cls.appendRange(gpa, .init(from, to), fold);
+            try c.byte_cls.appendRange(gpa, .init(from, to));
         },
         .perl => |cls| try c.byte_cls.appendPerlClass(gpa, cls, fold),
         .ascii => |cls| try c.byte_cls.appendPosixClass(gpa, cls, fold),
@@ -481,8 +486,8 @@ fn appendByteClassItem(c: *Compiler, gpa: Allocator, item: Ast.Class.Item) !void
 fn appendScalarClassItem(c: *Compiler, gpa: Allocator, item: Ast.Class.Item) !void {
     const fold = c.flags.case_insensitive;
     switch (item) {
-        .literal => |lit| try c.scalar_cls.appendRange(gpa, .init(lit.char, lit.char), fold),
-        .range => |r| try c.scalar_cls.appendRange(gpa, .init(r.from.char, r.to.char), fold),
+        .literal => |lit| try c.scalar_cls.appendRange(gpa, .init(lit.char, lit.char)),
+        .range => |r| try c.scalar_cls.appendRange(gpa, .init(r.from.char, r.to.char)),
         .perl => |cls| try c.scalar_cls.appendPerlClass(gpa, cls, fold),
         .ascii => |cls| try c.scalar_cls.appendPosixClass(gpa, cls, fold),
     }

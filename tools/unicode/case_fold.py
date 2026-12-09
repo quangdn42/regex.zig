@@ -173,6 +173,7 @@ def generate(input_path: Path | None, output_path: Path | None) -> str:
         '// See LICENSE-UNICODE in this directory for the Unicode data license.',
         '',
         f'pub const unicode_version = "{SUPPORTED_VERSION}";',
+        f'pub const max_group_len = {max(len(group) for group in casegroups)};',
         '',
         'const case_fold = @import("case_fold.zig");',
         'const even_odd = case_fold.even_odd;',

@@ -2,6 +2,7 @@
 // See LICENSE-UNICODE in this directory for the Unicode data license.
 
 pub const unicode_version = "17.0.0";
+pub const max_group_len = 4;
 
 const case_fold = @import("case_fold.zig");
 const even_odd = case_fold.even_odd;
