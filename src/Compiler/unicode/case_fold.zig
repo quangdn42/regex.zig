@@ -1,6 +1,7 @@
 //! Simple Unicode case folding for compiler character class construction.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const testing = std.testing;
 
 const ranges = @import("../ranges.zig");
@@ -76,18 +77,29 @@ pub const Iterator = struct {
 
     /// Returns the next mapped table overlap, or null when no overlaps remain.
     pub fn next(self: *Iterator) ?ScalarRange {
-        while (self.index < table.entries.len) {
-            const entry = table.entries[self.index];
-            self.index += 1;
+        if (self.index == table.entries.len) return null;
+        const entry = table.entries[self.index];
+        if (entry.lo > self.range.to) return null;
+        self.index += 1;
 
-            if (entry.lo > self.range.to) return null;
-
-            const overlap = self.range.intersect(.init(entry.lo, entry.hi)) orelse continue;
-            return entry.foldRange(overlap);
-        }
-        return null;
+        // `init` starts at the first entry with `hi >= range.from`, and `hi` grows with the
+        // index, so an entry with `lo <= range.to` overlaps `range`.
+        const overlap = self.range.intersect(.init(entry.lo, entry.hi)).?;
+        return entry.foldRange(overlap);
     }
 };
+
+// `Iterator` needs sorted, disjoint entries. `foldRange` on a whole entry fails to compile
+// when an image falls below 0, so checking the top keeps every image a scalar.
+comptime {
+    @setEvalBranchQuota(10 * table.entries.len);
+    for (table.entries, 0..) |entry, index| {
+        assert(entry.lo <= entry.hi);
+        if (index > 0) assert(table.entries[index - 1].hi < entry.lo);
+        const image = entry.foldRange(.init(entry.lo, entry.hi));
+        assert(image.to <= ranges.Kind.utf8_scalar.max());
+    }
+}
 
 fn expectFolded(from: u21, to: u21, expected: []const ScalarRange) !void {
     var it = Iterator.init(.init(from, to));

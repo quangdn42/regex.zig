@@ -77,11 +77,11 @@ pub const Sequence = union(enum) {
 ///
 /// The iterator uses a fixed stack and performs no allocation.
 pub const Sequences = struct {
-    /// One scalar range decomposes into at most 21 valid UTF-8 terminal ranges:
-    /// 1 one-byte, 3 two-byte, 5 lower three-byte, 5 upper three-byte, and 7
-    /// four-byte ranges. Surrogate splitting can add one pending range; 24
-    /// leaves room to spare.
-    stack: [24]ScalarRange,
+    /// Pending upper remainders, lowest on top. Each comes from a different kind of split:
+    /// the surrogate gap, a length boundary, or one of 3 payload levels. Until a remainder
+    /// is popped, the lower ranges stay on one side of the gap, within one length, or
+    /// unsplittable at that level, so no kind repeats.
+    stack: [1 + 1 + 3]ScalarRange,
     len: usize,
 
     const Self = @This();
@@ -121,7 +121,6 @@ pub const Sequences = struct {
                 if (r.from <= max and max < r.to) {
                     self.push(.init(max + 1, r.to));
                     r.to = max;
-                    continue;
                 }
             }
 
@@ -133,12 +132,9 @@ pub const Sequences = struct {
                     if ((r.from & m) != 0) {
                         self.push(.init((r.from | m) + 1, r.to));
                         r.to = r.from | m;
-                        continue;
-                    }
-                    if ((r.to & m) != m) {
+                    } else if ((r.to & m) != m) {
                         self.push(.init(r.to & ~m, r.to));
                         r.to = (r.to & ~m) - 1;
-                        continue;
                     }
                 }
             }
