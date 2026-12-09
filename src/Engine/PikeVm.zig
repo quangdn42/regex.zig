@@ -82,11 +82,13 @@ pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
     @memset(vm.scratchSlots(mode), null);
 
     const start = vm.literalPrefixOffset(input) orelse return null;
+    vm.visited_epsilons.clear();
     vm.seedStartState(mode, start, input);
 
     var match_result: ?mode.Result() = null;
     for (input.haystack[start..input.end], start..) |c, i| {
         const offset: Offset = @intCast(i);
+        vm.visited_epsilons.clear();
         // vm.next_states are threads ready to consume input at offset
         if (vm.next_states.len() > 0) {
             if (vm.step(mode, c, offset, input)) |slots| {
@@ -179,7 +181,6 @@ fn epsilonClosure(
     input: Input,
     slots: []?Offset,
 ) void {
-    vm.visited_epsilons.clear();
     vm.stack.push(.{ .explore = start });
     while (!vm.stack.isEmpty()) {
         const top = vm.stack.pop();
@@ -202,7 +203,7 @@ fn explore(
 ) void {
     var id = start;
     while (true) {
-        // Within a single epsilon closure, only explore the first visit to a state.
+        // Within a step, only explore the first visit to a state.
         if (!vm.visited_epsilons.add(id)) return;
         switch (vm.prog.states[id]) {
             .byte_range, .sparse, .match, .fail => {
