@@ -175,39 +175,39 @@ fn compileNode(c: *Compiler, ast: *const Ast, node_index: Ast.Node.Index) Error!
             }
         },
         .group => |gr| {
+            // A `(?flags)` in the body lasts until the group ends.
+            const before: SyntaxFlags = c.flags;
+            defer c.flags = before;
             const capture_index = switch (gr.kind) {
                 .numbered => |index| index,
                 .named => |named_capture| named_capture.index,
                 .non_capturing => |flags| {
-                    const before: SyntaxFlags = c.flags;
-                    defer c.flags = before;
                     c.applySyntaxFlags(flags);
                     return c.compileNode(ast, gr.node);
                 },
             };
             assert(capture_index > 0);
             assert(capture_index < ast.capture_info.count);
-            const before: SyntaxFlags = c.flags;
-            defer c.flags = before;
             const slot_2k = @as(u32, capture_index) * 2;
             const frag = c.cat(try c.cap(slot_2k), try c.compileNode(ast, gr.node));
             return c.cat(frag, try c.cap(slot_2k + 1));
         },
-        .set_flags => |flags| {
-            c.applySyntaxFlags(flags);
-            return c.empty();
-        },
+        // The parser puts a `(?flags)` only in a concat, and rejects repeating one.
+        .set_flags => unreachable,
         .concat => |c_node| {
-            if (c_node.len == 0) {
-                // Occurs in empty alternation branch
-                return c.empty();
+            // `(?flags)` sets the flags for the rest of the concat, so it needs no state.
+            var frag: ?Frag = null;
+            for (ast.indexSlice(c_node.start, c_node.len)) |index| {
+                switch (ast.nodes[index]) {
+                    .set_flags => |flags| c.applySyntaxFlags(flags),
+                    else => {
+                        const next = try c.compileNode(ast, index);
+                        frag = if (frag) |f| c.cat(f, next) else next;
+                    },
+                }
             }
-            const concat = ast.indexSlice(c_node.start, c_node.len);
-            var frag = try c.compileNode(ast, concat[0]);
-            for (concat[1..]) |index| {
-                frag = c.cat(frag, try c.compileNode(ast, index));
-            }
-            return frag;
+            // An empty pattern, `()`, an empty alternation branch, or only flags.
+            return frag orelse c.empty();
         },
         .alternation => |a_node| {
             const alt = ast.indexSlice(a_node.start, a_node.len);
@@ -359,9 +359,8 @@ fn state(c: *Compiler, s: State) !Frag {
             .byte_range, .empty, .capture, .assert => .fromStateOut(id),
             .sparse, .fail, .match, .alt, .alt2 => .empty,
         },
-        // .alt and .alt2 are typically emitted before their branch fragments are
-        // known, so callers overwrite their nullable value once children are
-        // attached.
+        // .alt and .alt2 start non-nullable; callers that attach a nullable branch
+        // update it.
         .nullable = switch (s) {
             .byte_range, .sparse, .alt, .alt2, .fail => false,
             .empty, .capture, .assert, .match => true,
