@@ -254,7 +254,10 @@ fn explore(
 /// Returns the capture slot row when a match state is reached.
 fn step(vm: *Vm, comptime mode: SearchMode, target: u8, at: Offset, input: Input) ?[]const ?Offset {
     vm.current_states.clear();
-    std.mem.swap(ThreadList, &vm.current_states, &vm.next_states);
+    const next = vm.next_states;
+    vm.next_states = vm.current_states;
+    vm.current_states = next;
+
     for (vm.current_states.slice(), 0..) |id, i| {
         const slots = vm.current_states.slotsFor(mode, i);
         switch (vm.prog.states[id]) {
