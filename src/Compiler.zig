@@ -519,8 +519,24 @@ fn compileScalarClass(c: *Compiler, ranges: []const ScalarRange) !Frag {
     const branch_start = c.branches.items.len;
     var outs: PatchList = .empty;
 
+    // Canonical ranges are sorted, so the ASCII ones come first, and the gaps between
+    // them leave at most 64 in the 128 ASCII scalars. One byte class matches them all.
+    var ascii: [64]ByteRange = undefined;
+    var ascii_len: usize = 0;
     for (ranges) |range| {
-        var seqs = utf8.Sequences.init(range);
+        const part = range.intersect(.init(0x00, 0x7f)) orelse break;
+        ascii[ascii_len] = part.asAscii().?;
+        ascii_len += 1;
+    }
+    if (ascii_len > 0) {
+        const branch = try c.compileByteClass(ascii[0..ascii_len]);
+        try c.branches.append(c.gpa, branch.id);
+        outs = outs.append(c, branch.outs);
+    }
+
+    for (ranges) |range| {
+        const part = range.intersect(.init(0x80, 0x10ffff)) orelse continue;
+        var seqs = utf8.Sequences.init(part);
         while (seqs.next()) |seq| {
             const branch = try c.compileUtf8Sequence(seq);
             try c.branches.append(c.gpa, branch.id);
@@ -931,10 +947,10 @@ test "dot compile" {
 }
 
 test "unicode scalar class compile" {
-    try expectProgramWithOptions("[\\x{0}\\x{80}\\x{800}]", &.{
+    try expectProgramWithOptions("[\\x{0}x-\\x{80}\\x{800}]", &.{
         g.capt(0, 1),
         g.alt(&.{ 2, 3, 4 }),
-        g.range(0x00, 0x00, 5),
+        g.sparse(&.{ g.t(0x00, 0x00, 5), g.t('x', 0x7F, 5) }),
         g.range(0xC2, 0xC2, 7),
         g.range(0xE0, 0xE0, 8),
         g.capt(1, 6),
