@@ -12,7 +12,6 @@ const assertion = @import("assertion.zig");
 const GenerationSet = @import("generation_set.zig").GenerationSet;
 const SearchMode = @import("../Engine.zig").SearchMode;
 const Input = types.Input;
-const SparseSet = @import("SparseSet.zig");
 
 const Vm = @This();
 
@@ -41,7 +40,7 @@ pub fn init(gpa: Allocator, prog: *const Program) !Vm {
         const states: usize = state_count;
         const matchers: usize = prog.matcher_count;
         const slots: usize = slot_count;
-        const thread_list = (states + matchers) * @sizeOf(StateId) +
+        const thread_list = matchers * @sizeOf(StateId) +
             matchers * slots * @sizeOf(?Offset);
         break :bytes 2 * thread_list +
             states * (@sizeOf(u32) + @sizeOf(EpsilonStack.Frame)) +
@@ -57,8 +56,8 @@ pub fn init(gpa: Allocator, prog: *const Program) !Vm {
 
     const vm: Vm = .{
         .prog = prog,
-        .current_states = try .init(a, state_count, prog.matcher_count, slot_count),
-        .next_states = try .init(a, state_count, prog.matcher_count, slot_count),
+        .current_states = try .init(a, prog.matcher_count, slot_count),
+        .next_states = try .init(a, prog.matcher_count, slot_count),
         .visited_epsilons = try .init(a, state_count),
         .stack = try .init(a, state_count),
         .scratch_slots = try initSlots(a, slot_count),
@@ -90,7 +89,7 @@ pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
         const offset: Offset = @intCast(i);
         vm.visited_epsilons.clear();
         // vm.next_states are threads ready to consume input at offset
-        if (vm.next_states.len() > 0) {
+        if (vm.next_states.len > 0) {
             if (vm.step(mode, c, offset, input)) |slots| {
                 match_result = vm.matchValue(mode, input, slots);
                 if (mode == .presence) break;
@@ -103,7 +102,7 @@ pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
             // rewrites compiled `pattern` into `.*pattern`, and allows assertions
             // like `$` to match even when there is no thread left.
             vm.seedStartState(mode, offset + 1, input);
-        } else if (vm.next_states.len() == 0) {
+        } else if (vm.next_states.len == 0) {
             // When in anchored mode or there is already a match, then the search is
             // finished as soon as all thread dies, no reseed.
             break;
@@ -129,9 +128,9 @@ fn seedStartState(vm: *Vm, comptime mode: SearchMode, at: Offset, input: Input) 
 
 /// Returns the capture slot row for a match state already present in next_states.
 fn hasMatch(vm: *Vm, comptime mode: SearchMode) ?[]const ?Offset {
-    for (vm.next_states.slice()) |id| {
+    for (vm.next_states.slice(), 0..) |id, i| {
         switch (vm.prog.states[id]) {
-            .match => return vm.next_states.slotsFor(mode, id),
+            .match => return vm.next_states.slotsFor(mode, i),
             else => {},
         }
     }
@@ -256,8 +255,8 @@ fn explore(
 fn step(vm: *Vm, comptime mode: SearchMode, target: u8, at: Offset, input: Input) ?[]const ?Offset {
     vm.current_states.clear();
     std.mem.swap(ThreadList, &vm.current_states, &vm.next_states);
-    for (vm.current_states.slice()) |id| {
-        const slots = vm.current_states.slotsFor(mode, id);
+    for (vm.current_states.slice(), 0..) |id, i| {
+        const slots = vm.current_states.slotsFor(mode, i);
         switch (vm.prog.states[id]) {
             .byte_range => |s| if (s.contains(target)) {
                 vm.epsilonClosure(mode, s.out, at + 1, input, slots);
@@ -317,58 +316,53 @@ const EpsilonStack = struct {
     }
 };
 
-/// A set of active NFA threads with associated capture slot data.
-///
-/// Internally, it wraps a SparseSet for O(1) membership checks. Each entry in
-/// `set.dense` is paired with a row of `slot_count` optional offsets in the parallel
-/// `slots` array.
-///
-/// `slotsFor(id)` is used to retrieve data row for an entry.
+/// The matcher threads of one step, in priority order. The thread at position `i` keeps
+/// its capture slots in row `i` of `slots`, `slot_count` offsets wide.
 const ThreadList = struct {
-    set: SparseSet,
+    ids: []StateId,
+    len: Count,
     slots: []?Offset,
     slot_count: Count,
 
     const Count = u32;
 
-    fn init(gpa: Allocator, state: Count, matcher: Count, slot: Count) !ThreadList {
+    fn init(gpa: Allocator, matcher_count: Count, slot_count: Count) !ThreadList {
         return .{
-            .set = try .init(gpa, state, matcher),
-            .slots = try initSlots(gpa, matcher * slot),
-            .slot_count = slot,
+            .ids = try gpa.alloc(StateId, matcher_count),
+            .len = 0,
+            .slots = try initSlots(gpa, matcher_count * slot_count),
+            .slot_count = slot_count,
         };
     }
 
     fn add(l: *ThreadList, comptime mode: SearchMode, id: StateId, slots: []const ?Offset) void {
-        if (!l.set.add(id)) return;
-        @memcpy(l.slotsFor(mode, id), slots);
+        // `search` clears the visited set before it fills a list from empty, and `explore`
+        // adds a state only on its first visit, so no id is added twice and the distinct
+        // matcher ids fit in `ids`.
+        assert(l.len < l.ids.len);
+        const index = l.len;
+        l.ids[index] = id;
+        l.len += 1;
+        @memcpy(l.slotsFor(mode, index), slots);
     }
 
-    /// This function must only be called when iterating over the result of `slice()`,
-    /// i.e. `id` is assumed to be a member of the set.
-    ///
-    /// Returns a mutable slice of optional offsets for caller to modify the capture slots of `id`.
-    fn slotsFor(l: *ThreadList, comptime mode: SearchMode, id: StateId) []?Offset {
-        assert(l.set.contains(id));
-        const dense_id = l.set.sparse[id];
+    /// Returns the capture slots of the thread at `index`, for the caller to modify.
+    fn slotsFor(l: *ThreadList, comptime mode: SearchMode, index: usize) []?Offset {
+        assert(index < l.len);
         const slot_count = switch (mode) {
             .presence => 0,
             .span => 2,
             .captures => l.slot_count,
         };
-        return l.slots[dense_id * l.slot_count ..][0..slot_count];
-    }
-
-    fn len(l: *ThreadList) usize {
-        return l.set.len;
+        return l.slots[index * l.slot_count ..][0..slot_count];
     }
 
     fn slice(l: *ThreadList) []StateId {
-        return l.set.slice();
+        return l.ids[0..l.len];
     }
 
     fn clear(l: *ThreadList) void {
-        l.set.clear();
+        l.len = 0;
     }
 };
 
