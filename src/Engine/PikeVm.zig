@@ -372,8 +372,10 @@ const ThreadList = struct {
     }
 };
 
+/// Leaves the slots undefined. The users of these slots fills only the portion its search mode
+/// uses before anything reads it.
+/// - `search` nulls the scratch row before use
+/// - `add` writes a thread's row
 fn initSlots(gpa: Allocator, size: u32) ![]?Offset {
-    const slots = try gpa.alloc(?Offset, size);
-    @memset(slots, null);
-    return slots;
+    return gpa.alloc(?Offset, size);
 }
