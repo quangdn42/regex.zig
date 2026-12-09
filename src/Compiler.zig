@@ -577,8 +577,7 @@ fn byteRange(c: *Compiler, range: ByteRange) !Frag {
     } });
 }
 
-/// Apply parsed `Ast.Flags` to `SyntaxOptions`. `Ast.Flags` value is assumed to be
-/// structurally correct: each flag and `-` only appears once.
+/// Applies parsed `Ast.Flags` to `c.flags`. Flags after a `-` are cleared.
 fn applySyntaxFlags(c: *Compiler, flags: Ast.Flags) void {
     const opts = &c.flags;
     var flag_value = true;
@@ -597,6 +596,8 @@ fn applySyntaxFlags(c: *Compiler, flags: Ast.Flags) void {
 /// A compiled fragment returned by compileNode.
 /// - id: the id of the entry state of the fragment
 /// - outs: dangling out-edges that must be patched to the next fragment
+/// - nullable: whether the fragment can match the empty string, which `star` needs to
+///   keep match priority (https://github.com/golang/go/issues/46123)
 ///
 /// In the state list for execution, id 0 is reserved for .capture slot 0 state,
 /// so `Frag.zero` can be used as an internal sentinel and never refers to a
@@ -638,7 +639,7 @@ const PatchList = struct {
     }
 
     fn fromTransitionOuts(c: *Compiler, start: usize, len: usize) PatchList {
-        if (len == 0) return .empty;
+        assert(len > 0);
 
         const head: Ptr = .init(start, .transition_out);
         var tail = head;
@@ -673,17 +674,14 @@ const PatchList = struct {
         return .{ .head = l1.head, .tail = l2.tail };
     }
 
-    const Ptr = packed struct {
-        payload: u30,
+    /// Encodes as `payload << 2 | target`.
+    const Ptr = packed struct(StateId) {
         target: Target,
+        payload: u30,
 
         const zero: Ptr = .{ .payload = 0, .target = .state_out };
         const max = std.math.maxInt(u30);
 
-        // Implementation note: Ptr currently has two target bits, so keeping
-        // both `alt2_left` and `alt2_right` costs nothing. If another target
-        // kind is needed later, `alt2_left` can be merged into `state_out`,
-        // with `.alt2` treating its default state-out field as `.left`.
         const Target = enum(u2) {
             /// Patch a normal state's `out` field.
             state_out = 0,
@@ -697,16 +695,16 @@ const PatchList = struct {
 
         fn init(payload: usize, target: Target) Ptr {
             assert(payload <= max);
-            assert(if (target != .transition_out) payload != 0 else true);
+            if (target != .transition_out) assert(payload != 0);
             return .{ .payload = @intCast(payload), .target = target };
         }
 
         fn toId(self: Ptr) StateId {
-            return (@as(StateId, self.payload) << 2) | @backingInt(self.target);
+            return @bitCast(self);
         }
 
         fn fromId(id: StateId) Ptr {
-            return .{ .payload = @truncate(id >> 2), .target = @fromBackingInt(@intCast(id & 0b11)) };
+            return @bitCast(id);
         }
 
         fn isZero(self: Ptr) bool {
