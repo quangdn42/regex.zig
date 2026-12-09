@@ -24,7 +24,6 @@ MAX_CASEFOLD_GROUP = 4
 
 EVEN_ODD = 'even_odd'
 ODD_EVEN = 'odd_even'
-SKIP_SUFFIX = '_skip'
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_PATH = REPO_ROOT / 'src/Compiler/unicode/case_fold_table.zig'
@@ -91,7 +90,7 @@ def make_fold_pairs(casegroups: Sequence[Sequence[int]]) -> list[Pair]:
     return sorted(pairs)
 
 
-def make_ranges(pairs: Sequence[Pair], *, allow_skip: bool = False) -> list[FoldRange]:
+def make_ranges(pairs: Sequence[Pair]) -> list[FoldRange]:
     """Compresses sorted pairs into range/delta entries.
     [(65,97), (66, 98), ..., (90,122)] => [(65, 90, +32)].
     """
@@ -104,20 +103,8 @@ def make_ranges(pairs: Sequence[Pair], *, allow_skip: bool = False) -> list[Fold
             return None
         return lo, source, delta_
 
-    def extend_skip(source: int, target: int, entry: FoldRange) -> FoldRange | None:
-        lo, _, delta_ = entry
-        if source != last + 2 or not isinstance(delta_, str):
-            return None
-        base = delta_.removesuffix(SKIP_SUFFIX)
-        if base not in (EVEN_ODD, ODD_EVEN) or target != add_delta(source, base):
-            return None
-        return lo, source, base + SKIP_SUFFIX
-
     for source, target in pairs:
         extended = extend_adjacent(source, target, ranges[-1]) if ranges else None
-        if extended is None and allow_skip and ranges:
-            extended = extend_skip(source, target, ranges[-1])
-
         if extended is not None:
             ranges[-1] = extended
         else:
@@ -137,8 +124,6 @@ def delta(source: int, target: int) -> Delta:
     value = target - source
     if value < -(1 << 21) or value >= (1 << 21):
         raise Error(f'case fold delta out of i22 range: {value}')
-    if value in (1, -1):
-        raise Error(f'case fold delta collides with parity sentinel: {value}')
     return value
 
 
@@ -147,10 +132,9 @@ def add_delta(codepoint: int, delta: Delta) -> int:
     if isinstance(delta, int):
         return codepoint + delta
 
-    base = delta.removesuffix(SKIP_SUFFIX)
-    if base == EVEN_ODD:
+    if delta == EVEN_ODD:
         return codepoint + 1 if codepoint % 2 == 0 else codepoint - 1
-    if base == ODD_EVEN:
+    if delta == ODD_EVEN:
         return codepoint + 1 if codepoint % 2 == 1 else codepoint - 1
     raise Error(f'bad case fold delta {delta!r}')
 

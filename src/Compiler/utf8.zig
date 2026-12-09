@@ -4,6 +4,8 @@
 
 const surrogate: ScalarRange = .{ .from = 0xd800, .to = 0xdfff };
 const scalar_max = 0x10ffff;
+/// The largest scalar that 1, 2 and 3 UTF-8 bytes encode, indexed by length - 1.
+const scalar_max_by_len = [_]u21{ 0x7f, 0x7ff, 0xffff };
 
 /// A UTF-8 byte-range sequence for one contiguous set of encoded scalar values.
 ///
@@ -94,13 +96,6 @@ pub const Sequences = struct {
         return seqs;
     }
 
-    pub fn reset(self: *Self, range: ScalarRange) void {
-        assert(range.inBounds());
-
-        self.len = 0;
-        self.push(range);
-    }
-
     /// Returns the next UTF-8 byte-range sequence, or null when exhausted.
     ///
     /// The splitting logic ensures a yielded scalar subrange has one UTF-8
@@ -116,8 +111,7 @@ pub const Sequences = struct {
                 continue;
             }
 
-            for (1..4) |i| {
-                const max = maxScalarValue(i);
+            for (scalar_max_by_len) |max| {
                 if (r.from <= max and max < r.to) {
                     self.push(.init(max + 1, r.to));
                     r.to = max;
@@ -182,16 +176,6 @@ fn splitSurrogates(range: ScalarRange) ?struct { left: ?ScalarRange, right: ?Sca
     return .{
         .left = if (range.from < surrogate.from) .init(range.from, surrogate.from - 1) else null,
         .right = if (range.to > surrogate.to) .init(surrogate.to + 1, range.to) else null,
-    };
-}
-
-fn maxScalarValue(byte_count: usize) u21 {
-    return switch (byte_count) {
-        1 => 0x007f,
-        2 => 0x07ff,
-        3 => 0xffff,
-        4 => scalar_max,
-        else => unreachable,
     };
 }
 

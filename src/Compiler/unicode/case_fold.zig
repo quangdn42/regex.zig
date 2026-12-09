@@ -7,14 +7,18 @@ const testing = std.testing;
 const ranges = @import("../ranges.zig");
 const table = @import("case_fold_table.zig");
 
-pub const unicode_version = table.unicode_version;
 /// The most members of one fold cycle.
 pub const max_group_len = table.max_group_len;
 
+/// An `Entry` maps every scalar in `lo..hi` by adding `delta`. A run of adjacent case
+/// pairs such as `Ā ā Ă ă` alternates +1 and -1, so it uses a parity delta instead:
+/// `even_odd` maps each even scalar to the next one and back (Ā = U+0100), and `odd_even`
+/// does the same from an odd scalar (Ĺ ĺ = U+0139 U+013A). A step of +-1 is always such a
+/// pair, so no plain delta needs 1 or -1.
 pub const even_odd: i22 = 1;
 pub const odd_even: i22 = -1;
 
-pub const ScalarRange = ranges.ScalarRange;
+const ScalarRange = ranges.ScalarRange;
 
 /// Packed range/delta entry for one step in a simple fold cycle.
 pub const Entry = packed struct(u64) {

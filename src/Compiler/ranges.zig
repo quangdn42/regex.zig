@@ -57,24 +57,12 @@ pub fn Range(comptime kind: Kind) type {
             return self.from >= kind.min() and self.to <= kind.max();
         }
 
-        pub fn contains(self: Self, target: T) bool {
-            return self.from <= target and target <= self.to;
-        }
-
         pub fn intersect(self: Self, other: Self) ?Self {
             if (self.from > other.to or self.to < other.from) return null;
             return .init(
                 @max(self.from, other.from),
                 @min(self.to, other.to),
             );
-        }
-
-        /// Promotes a byte range into this range kind.
-        ///
-        /// This is intended for byte-defined ASCII classes that can be treated
-        /// as the same scalar values in Unicode mode. It does not decode UTF-8.
-        pub fn fromBytes(from: u8, to: u8) Self {
-            return .init(from, to);
         }
 
         /// Returns this range as a byte range only when it is entirely ASCII.
@@ -89,26 +77,25 @@ pub fn Range(comptime kind: Kind) type {
                 },
             }
         }
-
-        /// Appends ASCII simple case equivalents for this range to `set`,
-        /// not including the original range.
-        pub fn appendAsciiFold(self: Self, gpa: Allocator, set: *RangeSet(kind)) Allocator.Error!void {
-            if (self.to < 'A' or self.from > 'z') return;
-            if (self.intersect(.init('a', 'z'))) |r| {
-                try set.append(gpa, .init(r.from - 32, r.to - 32));
-            }
-            if (self.intersect(.init('A', 'Z'))) |r| {
-                try set.append(gpa, .init(r.from + 32, r.to + 32));
-            }
-        }
     };
+}
+
+/// Appends the ASCII simple case equivalents of `range` to `set`.
+fn appendAsciiFold(gpa: Allocator, set: *ByteRangeSet, range: ByteRange) !void {
+    if (range.to < 'A' or range.from > 'z') return;
+    if (range.intersect(.init('a', 'z'))) |r| {
+        try set.append(gpa, .init(r.from - 32, r.to - 32));
+    }
+    if (range.intersect(.init('A', 'Z'))) |r| {
+        try set.append(gpa, .init(r.from + 32, r.to + 32));
+    }
 }
 
 /// Accumulator for inclusive ranges.
 ///
 /// `append` and `appendSlice` do not preserve canonical ordering internally.
-/// Public readers such as `len` and `slice` canonicalize before returning, so
-/// callers observe sorted, non-overlapping, non-adjacent ranges.
+/// `slice` canonicalizes before returning, so callers observe sorted,
+/// non-overlapping, non-adjacent ranges.
 ///
 /// utf-8 scalar ranges are not split around surrogate values here.
 pub fn RangeSet(comptime kind: Kind) type {
@@ -148,7 +135,7 @@ pub fn RangeSet(comptime kind: Kind) type {
                     // reaches every equivalent.
                     for (0..self.ranges.items.len) |index| {
                         const range = self.ranges.items[index];
-                        try range.appendAsciiFold(gpa, self);
+                        try appendAsciiFold(gpa, self, range);
                     }
                 },
                 .utf8_scalar => {
@@ -348,7 +335,7 @@ test "RangeSet.negate returns surrounding gaps" {
 
 /// Builds canonical byte or Unicode scalar ranges for regex classes.
 ///
-/// The builder owns a scratch set for class negation and case folding. Appended
+/// The builder owns a scratch set that builds named classes and `.`. Appended
 /// ranges may be unsorted or overlapping. `slice` canonicalizes before returning
 /// the view used by the compiler, which may contain surrogate values.
 pub fn ClassBuilder(comptime kind: Kind) type {
@@ -415,7 +402,7 @@ pub fn ClassBuilder(comptime kind: Kind) type {
         ) !void {
             self.tmp.clear();
             for (ranges) |r| {
-                try self.tmp.append(gpa, .fromBytes(r.from, r.to));
+                try self.tmp.append(gpa, .init(r.from, r.to));
             }
             if (fold) try self.tmp.foldCase(gpa);
             if (negated) try self.tmp.negate(gpa);
