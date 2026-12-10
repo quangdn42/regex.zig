@@ -83,14 +83,16 @@ fn compileAst(c: *Compiler, ast: *Ast) Error!*Program {
     try c.transitions.shrinkToLen(a);
     try c.branches.shrinkToLen(a);
     const prog = try a.create(Program);
+    const states = c.states.toOwnedSliceAssert();
     prog.* = .{
-        .states = c.states.toOwnedSliceAssert(),
+        .states = states,
         .transitions = c.transitions.toOwnedSliceAssert(),
         .branches = c.branches.toOwnedSliceAssert(),
         // Important that we move capture_info **after** fallible actions above, so it
         // can be cleaned up by `ast.deinit` in the fail path.
         .capture_info = ast.capture_info.move(),
         .matcher_count = c.matcher_count,
+        .prefix = .of(states),
         .gpa = a,
     };
     return prog;
@@ -1131,24 +1133,27 @@ fn nodeHeight(ast: *const Ast, index: Ast.Node.Index) u64 {
     return 1 + tallest;
 }
 
-test "literal prefix" {
+test "prefix" {
     const test_cases = &[_]struct {
         pattern: []const u8,
-        expected: ?u8,
+        expected: Program.Prefix,
     }{
-        .{ .pattern = "abc", .expected = 'a' },
-        .{ .pattern = "(a)", .expected = 'a' },
-        .{ .pattern = "(?:)abc", .expected = 'a' },
-        .{ .pattern = "a|b", .expected = null },
-        .{ .pattern = "^a", .expected = null },
-        .{ .pattern = ".", .expected = null },
-        .{ .pattern = "[ab]", .expected = null },
+        .{ .pattern = "abc", .expected = .{ .anchored = false, .byte = 'a' } },
+        .{ .pattern = "(a)", .expected = .{ .anchored = false, .byte = 'a' } },
+        .{ .pattern = "(?:)abc", .expected = .{ .anchored = false, .byte = 'a' } },
+        .{ .pattern = "\\ba", .expected = .{ .anchored = false, .byte = 'a' } },
+        .{ .pattern = "(?m)^a", .expected = .{ .anchored = false, .byte = 'a' } },
+        .{ .pattern = "\\b(^a)", .expected = .{ .anchored = true, .byte = 'a' } },
+        .{ .pattern = "^[ab]", .expected = .{ .anchored = true, .byte = null } },
+        .{ .pattern = "^a|^b", .expected = .{ .anchored = false, .byte = null } },
+        .{ .pattern = "^?a", .expected = .{ .anchored = false, .byte = null } },
+        .{ .pattern = "", .expected = .{ .anchored = false, .byte = null } },
     };
 
     for (test_cases) |tc| {
         const prog = try Compiler.compile(testing.allocator, tc.pattern, .{});
         defer prog.deinit();
-        try testing.expectEqual(tc.expected, prog.literalPrefix());
+        try testing.expectEqual(tc.expected, prog.prefix);
     }
 }
 

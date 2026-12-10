@@ -16,6 +16,8 @@ gpa: std.mem.Allocator,
 
 /// Useful to determine the upper bound of allocated ThreadList size.
 matcher_count: u32,
+/// Lets a search skip offsets where no match can begin.
+prefix: Prefix,
 capture_info: CaptureInfo,
 
 pub fn deinit(p: *Program) void {
@@ -26,21 +28,41 @@ pub fn deinit(p: *Program) void {
     p.gpa.destroy(p);
 }
 
-pub fn literalPrefix(p: *const Program) ?u8 {
-    if (p.states.len < 2) return null;
-    var id: usize = 0;
-    while (true) {
-        switch (p.states[id]) {
-            .byte_range => |s| {
-                if (s.from != s.to) return null;
-                return s.from;
-            },
-            .capture => |s| id = s.out,
-            .empty => |s| id = s.out,
-            else => return null,
+/// What every match begins with, read from the one path out of state 0 up to its first
+/// branch or matcher.
+pub const Prefix = struct {
+    /// Every match begins at offset 0.
+    anchored: bool,
+    /// Every match begins with this byte.
+    byte: ?u8,
+
+    /// Follows state 0 through captures, empty states and assertions, which match no
+    /// input. A branch ends the walk, so `^a|^b` is not anchored.
+    pub fn of(states: []const State) Prefix {
+        var anchored = false;
+        var id: StateId = 0;
+        // Every cycle passes a branch, so the walk meets no state twice.
+        for (0..states.len) |_| {
+            switch (states[id]) {
+                .capture => |s| id = s.out,
+                .empty => |s| id = s.out,
+                .assert => |s| {
+                    anchored = anchored or s.pred == .start_text;
+                    id = s.out;
+                },
+                .byte_range => |s| return .{
+                    .anchored = anchored,
+                    .byte = if (s.from == s.to) s.from else null,
+                },
+                .sparse, .alt, .alt2, .fail, .match => return .{
+                    .anchored = anchored,
+                    .byte = null,
+                },
+            }
         }
+        unreachable;
     }
-}
+};
 
 /// Index type for metadata arrays (such as Program.transitions or .branches).
 /// Typically Index and Length are used together as a `slice` into metadata arrays.

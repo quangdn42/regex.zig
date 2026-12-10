@@ -118,4 +118,13 @@ const cases = [_]harness.Case{
         .anchored = true,
         .expected = .one(null),
     },
+
+    // Added for Zig regex: after a skip to the next prefix byte, the loop's `\b` that
+    // failed at offset 2 must be checked again at offset 4.
+    .{
+        .name = "prefix-skip-rechecks-assertion",
+        .pattern = "(?:\\bab)+\\b",
+        .haystack = "abx ab",
+        .expected = .one(.{ 4, 6 }),
+    },
 };

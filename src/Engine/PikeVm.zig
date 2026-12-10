@@ -78,36 +78,49 @@ pub fn deinit(vm: *Vm) void {
 pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
     vm.current_states.clear();
     vm.next_states.clear();
+    vm.visited_epsilons.clear();
     @memset(vm.scratchSlots(mode), null);
 
-    const start = vm.literalPrefixOffset(input) orelse return null;
-    vm.visited_epsilons.clear();
-    vm.seedStartState(mode, start, input);
+    const prefix = vm.prog.prefix;
+    // The last offset to seed a thread at. Assertions see the whole haystack, so an
+    // anchored program matches only at offset 0, even in a window.
+    var last_seed = if (prefix.anchored) 0 else if (input.anchored) input.start else input.end;
 
     var match_result: ?mode.Result() = null;
-    for (input.haystack[start..input.end], start..) |c, i| {
-        const offset: Offset = @intCast(i);
-        vm.visited_epsilons.clear();
-        // vm.next_states are threads ready to consume input at offset
-        if (vm.next_states.len > 0) {
-            if (vm.step(mode, c, offset, input)) |slots| {
-                match_result = vm.matchValue(mode, input, slots);
-                if (mode == .presence) break;
+    var at = input.start;
+    while (true) : (at += 1) {
+        assert(at <= input.end);
+        if (vm.next_states.len == 0) {
+            // No thread is alive, so the next match begins at a seed offset, one holding
+            // the prefix byte if there is one.
+            if (at > last_seed) break;
+            if (prefix.byte) |byte| {
+                const seeds = input.haystack[at..@min(last_seed + 1, input.end)];
+                at += std.mem.findScalar(u8, seeds, byte) orelse break;
+                // The visits were made at an earlier offset, where assertions may differ,
+                // and reached no matcher.
+                vm.visited_epsilons.clear();
             }
         }
-        // vm.next_states are now threads for input at offset + 1
-        if (match_result == null and !input.anchored) {
-            // In unanchored mode, if there is no match yet, we reseed at each byte,
-            // to continue looking for a match later in input. This effectively
-            // rewrites compiled `pattern` into `.*pattern`, and allows assertions
-            // like `$` to match even when there is no thread left.
-            vm.seedStartState(mode, offset + 1, input);
-        } else if (vm.next_states.len == 0) {
-            // When in anchored mode or there is already a match, then the search is
-            // finished as soon as all thread dies, no reseed.
-            break;
+        if (at <= last_seed) {
+            assert(match_result == null);
+            vm.seedStartState(mode, @intCast(at), input);
         }
-    } else if (vm.hasMatch(mode)) |slots| {
+        if (at == input.end) break;
+
+        // The step and the seed after it share one visited set, in priority order.
+        vm.visited_epsilons.clear();
+        // A seed can fail its assertions and leave no thread to step.
+        if (vm.next_states.len == 0) continue;
+        if (vm.step(mode, input.haystack[at], @intCast(at), input)) |slots| {
+            match_result = vm.matchValue(mode, input, slots);
+            if (mode == .presence) return match_result;
+            // Threads seeded later have lower priority, so only running threads can
+            // replace this match.
+            last_seed = at;
+        }
+    }
+    if (vm.hasMatch(mode)) |slots| {
         match_result = vm.matchValue(mode, input, slots);
     }
 
@@ -155,19 +168,6 @@ fn matchValue(vm: *Vm, comptime mode: SearchMode, input: Input, slots: []const ?
             return .{ .slots = vm.scratch_slots, .info = &vm.prog.capture_info };
         },
     }
-}
-
-/// Returns 0 if there is no literal prefix in the regex pattern.
-/// Returns null if there is a literal prefix but it is not found in the haystack.
-/// Otherwise returns the offset of the literal value in the haystack.
-fn literalPrefixOffset(vm: *Vm, input: Input) ?Offset {
-    if (input.anchored) return @intCast(input.start);
-    const i: usize = if (vm.prog.literalPrefix()) |byte|
-        // NOTE: findScalar() already uses simd?
-        std.mem.findScalar(u8, input.haystack[input.start..input.end], byte) orelse return null
-    else
-        0;
-    return @intCast(input.start + i);
 }
 
 /// Explore epsilon transitions starting at `start`, updating capture slots and
