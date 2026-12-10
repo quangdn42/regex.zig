@@ -267,7 +267,11 @@ fn step(vm: *Vm, comptime mode: SearchMode, target: u8, at: Offset, input: Input
             .sparse => |s| {
                 const ranges = vm.prog.transitions[s.start..][0..s.len];
                 for (ranges) |r| {
-                    if (r.contains(target)) vm.epsilonClosure(mode, r.out, at + 1, input, slots);
+                    if (r.contains(target)) {
+                        vm.epsilonClosure(mode, r.out, at + 1, input, slots);
+                        // The ranges are disjoint, so at most one can match.
+                        break;
+                    }
                 }
             },
             .empty, .capture, .assert, .alt, .alt2 => {

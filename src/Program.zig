@@ -84,6 +84,7 @@ pub const State = union(enum) {
     byte_range: Transition,
 
     /// Consumes a single byte via one of Program.transitions[start..][0..len].
+    /// The transitions are sorted and disjoint.
     sparse: struct { start: Index, len: Length },
 
     /// Unconditional epsilon transition that does not consume any input character.
