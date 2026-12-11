@@ -33,7 +33,7 @@ pub fn Iterator(comptime mode: SearchMode, comptime Engine: type) type {
 
         pub fn next(iter: *Iter) ?Result {
             while (iter.input.start <= iter.input.end) {
-                const result: Result = iter.engine.search(mode, iter.input) orelse return null;
+                const result: Result = iter.engine.search(mode, iter.input) orelse break;
 
                 const span: Match = switch (mode) {
                     .span => result,
@@ -57,6 +57,7 @@ pub fn Iterator(comptime mode: SearchMode, comptime Engine: type) type {
                 iter.last_match_end = span.end;
                 return result;
             }
+            iter.input.start = iter.input.end + 1;
             return null;
         }
     };
