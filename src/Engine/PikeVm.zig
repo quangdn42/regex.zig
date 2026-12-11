@@ -361,7 +361,8 @@ const ThreadList = struct {
             .span => 2,
             .captures => l.slot_count,
         };
-        return l.slots[index * l.slot_count ..][0..slot_count];
+        // Rows can be packed at the mode's width.
+        return l.slots[index * slot_count ..][0..slot_count];
     }
 
     fn slice(l: *ThreadList) []StateId {
