@@ -8,11 +8,12 @@ const Offset = Program.Offset;
 const ascii = @import("./ascii.zig");
 
 pub fn assert(pred: Predicate, haystack: []const u8, at: Offset) bool {
+    std.debug.assert(at <= haystack.len);
     return switch (pred) {
         .start_text => at == 0,
         .end_text => at == haystack.len,
         .start_line => at == 0 or haystack[at - 1] == '\n',
-        .end_line => at == haystack.len or (at < haystack.len and haystack[at] == '\n'),
+        .end_line => at == haystack.len or haystack[at] == '\n',
         .word_boundary => isWordBoundary(haystack, at),
         .not_word_boundary => !isWordBoundary(haystack, at),
     };

@@ -180,7 +180,8 @@ fn epsilonClosure(
     input: Input,
     slots: []?Offset,
 ) void {
-    vm.stack.push(.{ .explore = start });
+    assert(vm.stack.isEmpty());
+    vm.explore(mode, start, at, input, slots);
     while (!vm.stack.isEmpty()) {
         const top = vm.stack.pop();
         switch (top) {
@@ -205,7 +206,8 @@ fn explore(
         // Within a step, only explore the first visit to a state.
         if (!vm.visited_epsilons.add(id)) return;
         switch (vm.prog.states[id]) {
-            .byte_range, .sparse, .match, .fail => {
+            .fail => break,
+            .byte_range, .sparse, .match => {
                 vm.next_states.add(mode, id, slots);
                 break;
             },
@@ -274,12 +276,10 @@ fn step(vm: *Vm, comptime mode: SearchMode, target: u8, at: Offset, input: Input
                     }
                 }
             },
-            .empty, .capture, .assert, .alt, .alt2 => {
-                // current_states cannot hold these states because epsilon_closure()
-                // makes sure to only capture `matchers` states.
+            .empty, .capture, .assert, .alt, .alt2, .fail => {
+                // Only matcher states survive epsilon closure.
                 unreachable;
             },
-            .fail => {}, // Simply do not add this thread to next_states.
             .match => {
                 // There is a match at the previous character. The other lower
                 // priority threads in the list are discarded.

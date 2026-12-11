@@ -348,8 +348,8 @@ fn emitState(c: *Compiler, s: State) !StateId {
     const id: StateId = @intCast(c.states.items.len);
     try c.states.append(c.gpa, s);
     switch (s) {
-        .byte_range, .sparse, .fail, .match => c.matcher_count += 1,
-        .empty, .capture, .assert, .alt, .alt2 => {},
+        .byte_range, .sparse, .match => c.matcher_count += 1,
+        .empty, .capture, .assert, .alt, .alt2, .fail => {},
     }
     return id;
 }
