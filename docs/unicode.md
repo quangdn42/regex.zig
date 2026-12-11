@@ -11,6 +11,9 @@ encodings, so those matchers only match valid UTF-8 sequences. Byte-only pattern
 Unicode mode is controlled by the `u` syntax flag, either inline with `(?u)` or through
 `Regex.compile(..., .{ .syntax = .{ .unicode = true } })`.
 
+Iterators advance one byte past an empty match at the previous match's end, also in
+Unicode mode, so a later empty match can fall inside a UTF-8 sequence.
+
 Unicode mode is currently opt-in. Once Unicode properties and related syntax are implemented, the plan is to make `u`
 enabled by default.
 

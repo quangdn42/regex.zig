@@ -97,6 +97,8 @@ pub const MatchIterator = iterator.Iterator(.span, Engine);
 pub const CapturesIterator = iterator.Iterator(.captures, Engine);
 
 /// Return an iterator over all successive non-overlapping matches in the haystack.
+/// An empty match at the previous match's end advances the search one byte, also in
+/// Unicode mode.
 pub fn findAll(re: *Regex, haystack: []const u8) MatchIterator {
     return re.findAllIn(.init(haystack, .{}));
 }
