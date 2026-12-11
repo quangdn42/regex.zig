@@ -222,7 +222,8 @@ details:
   levels of `((a)|b)*`
 - `.limits.max_states` (default: compiler limit): most NFA states in the compiled program
 
-Patterns are also limited to 2^16 - 2 capturing groups and 2^22 bytes (4 MiB).
+Patterns are also limited to 2^16 - 2 capturing groups and 2^22 bytes (4 MiB), and
+fail with `program_too_large` when matching them would need 4 GiB or more of memory.
 
 ## Documentation
 
