@@ -136,7 +136,7 @@ fn scratchSlots(vm: *Vm, comptime mode: SearchMode) []?Offset {
 }
 
 fn seedStartState(vm: *Vm, comptime mode: SearchMode, at: Offset, input: Input) void {
-    vm.epsilonClosure(mode, 0, at, input, vm.scratchSlots(mode));
+    vm.epsilonClosure(mode, 0, at, input, vm.scratchSlots(mode), .kept);
 }
 
 /// Returns the capture slot row for a match state already present in next_states.
@@ -170,8 +170,12 @@ fn matchValue(vm: *Vm, comptime mode: SearchMode, input: Input, slots: []const ?
     }
 }
 
-/// Explore epsilon transitions starting at `start`, updating capture slots and
-/// adding matcher states into `next_states`.
+/// Follows epsilon transitions from `start`, writing capture offsets into `slots` and
+/// adding each matcher reached to `next_states` with a copy of `slots`.
+///
+/// A capture write is undone when a pending path needs the old value, and also when the
+/// caller's slots are `.kept`, like the scratch row every seed starts from. A step's slots
+/// are `.dropped`: nothing reads that row again.
 fn epsilonClosure(
     vm: *Vm,
     comptime mode: SearchMode,
@@ -179,76 +183,70 @@ fn epsilonClosure(
     at: Offset,
     input: Input,
     slots: []?Offset,
+    comptime caller_slots: enum { kept, dropped },
 ) void {
     assert(vm.stack.isEmpty());
-    vm.explore(mode, start, at, input, slots);
-    while (!vm.stack.isEmpty()) {
-        const top = vm.stack.pop();
-        switch (top) {
-            .restore => |r| slots[r.slot] = r.offset,
-            .explore => |e| vm.explore(mode, e, at, input, slots),
-        }
-    }
-}
-
-/// Depth-first traversal for a single epsilon path. Handles captures and
-/// alternation ordering before queuing matcher states.
-fn explore(
-    vm: *Vm,
-    comptime mode: SearchMode,
-    start: StateId,
-    at: Offset,
-    input: Input,
-    slots: []?Offset,
-) void {
     var id = start;
-    while (true) {
+    next_path: while (true) {
         // Within a step, only explore the first visit to a state.
-        if (!vm.visited_epsilons.add(id)) return;
-        switch (vm.prog.states[id]) {
-            .fail => break,
-            .byte_range, .sparse, .match => {
-                vm.next_states.add(mode, id, slots);
-                break;
-            },
-            .empty => |s| {
-                id = s.out;
-            },
-            .assert => |s| {
-                const success = assertion.assert(s.pred, input.haystack, at);
-                if (success) id = s.out else break;
-            },
-            .capture => |s| {
-                id = s.out;
-                switch (mode) {
-                    .presence => {},
-                    .span, .captures => {
-                        if (mode == .span and s.slot >= 2) continue;
-                        vm.stack.push(.{
-                            .restore = .{ .slot = s.slot, .offset = slots[s.slot] },
-                        });
-                        slots[s.slot] = at;
-                    },
-                }
-            },
-            .alt2 => |s| {
-                // Push right branch (lower priority), continue with left.
-                vm.stack.push(.{ .explore = s.right });
-                id = s.left;
-            },
-            .alt => |s| {
-                // Branches (except the first) are pushed in reversed order.
-                const branches = vm.prog.branches[s.start..][0..s.len];
-                assert(branches.len > 2);
-                var i = branches.len;
-                while (i > 1) {
-                    i -= 1;
-                    vm.stack.push(.{ .explore = branches[i] });
-                }
-                // Continue with first branch.
-                id = branches[0];
-            },
+        while (vm.visited_epsilons.add(id)) {
+            switch (vm.prog.states[id]) {
+                .fail => break,
+                .byte_range, .sparse, .match => {
+                    vm.next_states.add(mode, id, slots);
+                    break;
+                },
+                .empty => |s| {
+                    id = s.out;
+                },
+                .assert => |s| {
+                    const success = assertion.assert(s.pred, input.haystack, at);
+                    if (success) id = s.out else break;
+                },
+                .capture => |s| {
+                    id = s.out;
+                    switch (mode) {
+                        .presence => {},
+                        .span, .captures => {
+                            if (mode == .span and s.slot >= 2) continue;
+                            if (caller_slots == .kept or !vm.stack.isEmpty()) {
+                                vm.stack.push(.{
+                                    .restore = .{ .slot = s.slot, .offset = slots[s.slot] },
+                                });
+                            }
+                            slots[s.slot] = at;
+                        },
+                    }
+                },
+                .alt2 => |s| {
+                    // Push right branch (lower priority), continue with left.
+                    vm.stack.push(.{ .explore = s.right });
+                    id = s.left;
+                },
+                .alt => |s| {
+                    // Branches (except the first) are pushed in reversed order.
+                    const branches = vm.prog.branches[s.start..][0..s.len];
+                    assert(branches.len > 2);
+                    var i = branches.len;
+                    while (i > 1) {
+                        i -= 1;
+                        vm.stack.push(.{ .explore = branches[i] });
+                    }
+                    // Continue with first branch.
+                    id = branches[0];
+                },
+            }
         }
+        while (!vm.stack.isEmpty()) {
+            switch (vm.stack.pop()) {
+                .restore => |r| slots[r.slot] = r.offset,
+                .explore => |e| {
+                    id = e;
+                    continue :next_path;
+                },
+            }
+        }
+        return;
     }
 }
 
@@ -264,13 +262,13 @@ fn step(vm: *Vm, comptime mode: SearchMode, target: u8, at: Offset, input: Input
         const slots = vm.current_states.slotsFor(mode, i);
         switch (vm.prog.states[id]) {
             .byte_range => |s| if (s.contains(target)) {
-                vm.epsilonClosure(mode, s.out, at + 1, input, slots);
+                vm.epsilonClosure(mode, s.out, at + 1, input, slots, .dropped);
             },
             .sparse => |s| {
                 const ranges = vm.prog.transitions[s.start..][0..s.len];
                 for (ranges) |r| {
                     if (r.contains(target)) {
-                        vm.epsilonClosure(mode, r.out, at + 1, input, slots);
+                        vm.epsilonClosure(mode, r.out, at + 1, input, slots, .dropped);
                         // The ranges are disjoint, so at most one can match.
                         break;
                     }
@@ -343,9 +341,9 @@ const ThreadList = struct {
     }
 
     fn add(l: *ThreadList, comptime mode: SearchMode, id: StateId, slots: []const ?Offset) void {
-        // `search` clears the visited set before it fills a list from empty, and `explore`
-        // adds a state only on its first visit, so no id is added twice and the distinct
-        // matcher ids fit in `ids`.
+        // `search` clears the visited set before it fills a list from empty, and
+        // `epsilonClosure` adds a state only on its first visit, so no id is added twice
+        // and the distinct matcher ids fit in `ids`.
         assert(l.len < l.ids.len);
         const index = l.len;
         l.ids[index] = id;
