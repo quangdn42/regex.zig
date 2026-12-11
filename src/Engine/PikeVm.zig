@@ -7,7 +7,7 @@ const assert = std.debug.assert;
 const Program = @import("../Program.zig");
 const CaptureInfo = @import("../CaptureInfo.zig");
 const StateId = Program.StateId;
-const Offset = Program.Offset;
+const Slot = Program.Slot;
 const types = @import("../types.zig");
 const assertion = @import("assertion.zig");
 const GenerationSet = @import("generation_set.zig").GenerationSet;
@@ -20,53 +20,38 @@ prog: *const Program,
 current_states: ThreadList,
 next_states: ThreadList,
 visited_epsilons: GenerationSet(u32),
-scratch_slots: []?Offset,
+scratch_slots: []Slot,
 stack: EpsilonStack,
 /// The one allocation holding every buffer above, carved by a `FixedBufferAllocator`.
-buffer: []align(@alignOf(StateId)) u8,
+buffer: []align(@alignOf(Slot)) u8,
 gpa: Allocator,
 
 pub fn init(gpa: Allocator, prog: *const Program) error{ OutOfMemory, ProgramTooLarge }!Vm {
     const state_count: u32 = @intCast(prog.states.len);
     const slot_count: u32 = @as(u32, prog.capture_info.count) * 2;
 
-    // Every buffer holds items aligned like `StateId`, so they pack without padding and
-    // this sum is exactly what the inits below take. Counts fit u32, slots fit u17 and
-    // items take at most 2^4 bytes, so the sum stays below 2^55.
-    comptime {
-        assert(@bitSizeOf(@FieldType(CaptureInfo, "count")) <= 16);
-        for ([_]type{ StateId, ?Offset, u32, EpsilonStack.Frame }) |T| {
-            assert(@alignOf(T) == @alignOf(StateId));
-            assert(@sizeOf(T) <= 1 << 4);
-        }
-    }
-    const bytes = bytes: {
-        const states: u64 = state_count;
-        const matchers: u64 = prog.matcher_count;
-        const slots: u64 = slot_count;
-        const thread_list = matchers * @sizeOf(StateId) +
-            matchers * slots * @sizeOf(?Offset);
-        break :bytes 2 * thread_list +
-            states * (@sizeOf(u32) + @sizeOf(EpsilonStack.Frame)) +
-            slots * @sizeOf(?Offset);
-    };
-    // Need to be small enough for 32-bit targets.
-    if (bytes > std.math.maxInt(u32)) return error.ProgramTooLarge;
-
-    const buffer = try gpa.alignedAlloc(u8, .of(StateId), @intCast(bytes));
+    const buffer_size = try bufferSize(prog);
+    const buffer = try gpa.alignedAlloc(u8, .of(Slot), buffer_size);
     // The buffer fits exactly what the inits take, so an allocation failing from it is a
     // bug in `bytes`, not a lack of memory.
     errdefer unreachable;
     var fba: std.heap.FixedBufferAllocator = .init(buffer);
     const a = fba.allocator();
 
+    // Carve every slot array before the 4-aligned ones.
+    // `bufferSize` keeps `2 * matcher_count * slot_count` slots of at least 4 bytes
+    // below 2^32 bytes, so the product stays below 2^29.
+    const row_slots = prog.matcher_count * slot_count;
+    const current_slots = try initSlots(a, row_slots);
+    const next_slots = try initSlots(a, row_slots);
+    const scratch_slots = try initSlots(a, slot_count);
     const vm: Vm = .{
         .prog = prog,
-        .current_states = try .init(a, prog.matcher_count, slot_count),
-        .next_states = try .init(a, prog.matcher_count, slot_count),
+        .current_states = try .init(a, prog.matcher_count, slot_count, current_slots),
+        .next_states = try .init(a, prog.matcher_count, slot_count, next_slots),
         .visited_epsilons = try .init(a, state_count),
         .stack = try .init(a, state_count),
-        .scratch_slots = try initSlots(a, slot_count),
+        .scratch_slots = scratch_slots,
         .buffer = buffer,
         .gpa = gpa,
     };
@@ -85,7 +70,7 @@ pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
     vm.current_states.clear();
     vm.next_states.clear();
     vm.visited_epsilons.clear();
-    @memset(vm.scratchSlots(mode), null);
+    @memset(vm.scratchSlots(mode), .none);
 
     const prefix = vm.prog.prefix;
     // The last offset to seed a thread at. Assertions see the whole haystack, so an
@@ -110,7 +95,7 @@ pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
         }
         if (at <= last_seed) {
             assert(match_result == null);
-            vm.seedStartState(mode, @intCast(at), input);
+            vm.seedStartState(mode, at, input);
         }
         if (at == input.end) break;
 
@@ -118,7 +103,7 @@ pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
         vm.visited_epsilons.clear();
         // A seed can fail its assertions and leave no thread to step.
         if (vm.next_states.len == 0) continue;
-        if (vm.step(mode, input.haystack[at], @intCast(at), input)) |slots| {
+        if (vm.step(mode, input.haystack[at], at, input)) |slots| {
             match_result = vm.matchValue(mode, input, slots);
             if (mode == .presence) return match_result;
             // Threads seeded later have lower priority, so only running threads can
@@ -133,7 +118,7 @@ pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
     return match_result;
 }
 
-fn scratchSlots(vm: *Vm, comptime mode: SearchMode) []?Offset {
+fn scratchSlots(vm: *Vm, comptime mode: SearchMode) []Slot {
     return switch (mode) {
         .presence => vm.scratch_slots[0..0],
         .span => vm.scratch_slots[0..2],
@@ -141,12 +126,12 @@ fn scratchSlots(vm: *Vm, comptime mode: SearchMode) []?Offset {
     };
 }
 
-fn seedStartState(vm: *Vm, comptime mode: SearchMode, at: Offset, input: Input) void {
+fn seedStartState(vm: *Vm, comptime mode: SearchMode, at: usize, input: Input) void {
     vm.epsilonClosure(mode, 0, at, input, vm.scratchSlots(mode), .kept);
 }
 
 /// Returns the capture slot row for a match state already present in next_states.
-fn hasMatch(vm: *Vm, comptime mode: SearchMode) ?[]const ?Offset {
+fn hasMatch(vm: *Vm, comptime mode: SearchMode) ?[]const Slot {
     for (vm.next_states.slice(), 0..) |id, i| {
         switch (vm.prog.states[id]) {
             .match => return vm.next_states.slotsFor(mode, i),
@@ -156,13 +141,13 @@ fn hasMatch(vm: *Vm, comptime mode: SearchMode) ?[]const ?Offset {
     return null;
 }
 
-fn matchValue(vm: *Vm, comptime mode: SearchMode, input: Input, slots: []const ?Offset) mode.Result() {
+fn matchValue(vm: *Vm, comptime mode: SearchMode, input: Input, slots: []const Slot) mode.Result() {
     switch (mode) {
         .presence => return,
         .span => {
             assert(slots.len == 2);
-            const start = slots[0].?;
-            const end = slots[1].?;
+            const start = slots[0].offset().?;
+            const end = slots[1].offset().?;
             assert(start >= input.start and end <= input.end);
             return .{ .start = start, .end = end };
         },
@@ -186,9 +171,9 @@ fn epsilonClosure(
     vm: *Vm,
     comptime mode: SearchMode,
     start: StateId,
-    at: Offset,
+    at: usize,
     input: Input,
-    slots: []?Offset,
+    slots: []Slot,
     comptime caller_slots: enum { kept, dropped },
 ) void {
     assert(vm.stack.isEmpty());
@@ -220,7 +205,7 @@ fn epsilonClosure(
                                     .restore = .{ .slot = s.slot, .offset = slots[s.slot] },
                                 });
                             }
-                            slots[s.slot] = at;
+                            slots[s.slot] = .init(at);
                         },
                     }
                 },
@@ -258,7 +243,7 @@ fn epsilonClosure(
 
 /// Advances all active threads by one byte.
 /// Returns the capture slot row when a match state is reached.
-fn step(vm: *Vm, comptime mode: SearchMode, target: u8, at: Offset, input: Input) ?[]const ?Offset {
+fn step(vm: *Vm, comptime mode: SearchMode, target: u8, at: usize, input: Input) ?[]const Slot {
     vm.current_states.clear();
     const next = vm.next_states;
     vm.next_states = vm.current_states;
@@ -303,7 +288,11 @@ const EpsilonStack = struct {
 
     const Frame = union(enum) {
         explore: StateId,
-        restore: struct { slot: u32, offset: ?Offset },
+        // A natural 8-byte `usize` offset would pad a frame to 24 bytes and align it to 8,
+        // ahead of the 4-aligned arrays `init` carves it among. Aligning it like `slot`
+        // keeps a frame at 16 bytes and 4-aligned; an unaligned load costs the same on
+        // common targets.
+        restore: struct { slot: u32, offset: Slot align(@alignOf(u32)) },
     };
 
     fn init(gpa: Allocator, state_count: u32) !EpsilonStack {
@@ -331,24 +320,22 @@ const EpsilonStack = struct {
 /// its capture slots in row `i` of `slots`, `slot_count` offsets wide.
 const ThreadList = struct {
     ids: []StateId,
-    len: Count,
-    slots: []?Offset,
-    slot_count: Count,
+    len: u32,
+    slots: []Slot,
+    slot_count: u32,
 
-    const Count = u32;
-
-    /// `Vm.init` guarantees that `2 * matcher_count * slot_count * 8 byte` is below
-    /// 2^32 bytes, so `matcher_count * slot_count` stays below 2^28.
-    fn init(gpa: Allocator, matcher_count: Count, slot_count: Count) !ThreadList {
+    /// Takes the rows already carved, so `Vm.init` can place every slot first.
+    fn init(gpa: Allocator, matcher_count: u32, slot_count: u32, slots: []Slot) !ThreadList {
+        assert(slots.len == matcher_count * slot_count);
         return .{
             .ids = try gpa.alloc(StateId, matcher_count),
             .len = 0,
-            .slots = try initSlots(gpa, matcher_count * slot_count),
+            .slots = slots,
             .slot_count = slot_count,
         };
     }
 
-    fn add(l: *ThreadList, comptime mode: SearchMode, id: StateId, slots: []const ?Offset) void {
+    fn add(l: *ThreadList, comptime mode: SearchMode, id: StateId, slots: []const Slot) void {
         // `search` clears the visited set before it fills a list from empty, and
         // `epsilonClosure` adds a state only on its first visit, so no id is added twice
         // and the distinct matcher ids fit in `ids`.
@@ -360,7 +347,7 @@ const ThreadList = struct {
     }
 
     /// Returns the capture slots of the thread at `index`, for the caller to modify.
-    fn slotsFor(l: *ThreadList, comptime mode: SearchMode, index: usize) []?Offset {
+    fn slotsFor(l: *ThreadList, comptime mode: SearchMode, index: usize) []Slot {
         assert(index < l.len);
         const slot_count = switch (mode) {
             .presence => 0,
@@ -380,10 +367,48 @@ const ThreadList = struct {
     }
 };
 
+/// Returns the exact size of the buffer `init` carves: thread ids and slot rows for both
+/// lists, the scratch row, and one visited word and stack frame per state.
+///
+/// Fails when the buffer would need 4 GiB or more with slots and frames at their 64-bit
+/// sizes. Counting those sizes on every target makes every target with the same
+/// `wide_slots` accept the same programs, and keeps the buffer addressable on 32-bit.
+fn bufferSize(prog: *const Program) error{ProgramTooLarge}!u32 {
+    const max_slot_size = if (Program.wide_slots) 8 else 4;
+    // A frame's tag and slot index, plus the slot it restores.
+    const max_frame_size = 8 + max_slot_size;
+    comptime {
+        assert(@bitSizeOf(@FieldType(CaptureInfo, "count")) <= 16);
+        assert(@sizeOf(StateId) == @sizeOf(u32));
+        assert(@sizeOf(Slot) <= max_slot_size);
+        assert(@sizeOf(EpsilonStack.Frame) <= max_frame_size);
+        // `init` carves slots first, then the 4-aligned items, and each size is a
+        // multiple of its alignment, so nothing pads.
+        assert(@alignOf(Slot) >= @alignOf(u32));
+        assert(@alignOf(EpsilonStack.Frame) == @alignOf(u32));
+    }
+
+    // Counts fit u32 and slots fit u17, so the byte sums below stay under 2^55.
+    const states: u64 = prog.states.len;
+    const matchers: u64 = prog.matcher_count;
+    const slot_count: u64 = 2 * @as(u64, prog.capture_info.count);
+    // Thread ids in both lists, and the visited set.
+    const words = 2 * matchers + states;
+    // Rows in both lists, and the scratch row.
+    const slots = (2 * matchers + 1) * slot_count;
+    const frames = states;
+
+    const limit = words * @sizeOf(u32) + slots * max_slot_size + frames * max_frame_size;
+    if (limit > std.math.maxInt(u32)) return error.ProgramTooLarge;
+    // At most `limit`, by the size asserts above.
+    return @intCast(words * @sizeOf(u32) + slots * @sizeOf(Slot) +
+        frames * @sizeOf(EpsilonStack.Frame));
+}
+
 /// Leaves the slots undefined. The users of these slots fills only the portion its search mode
 /// uses before anything reads it.
-/// - `search` nulls the scratch row before use
+/// - `search` sets the scratch row to `none` before use
 /// - `add` writes a thread's row
-fn initSlots(gpa: Allocator, size: u32) ![]?Offset {
-    return gpa.alloc(?Offset, size);
+fn initSlots(gpa: Allocator, size: u32) ![]Slot {
+    return gpa.alloc(Slot, size);
 }

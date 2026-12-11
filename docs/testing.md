@@ -24,6 +24,8 @@ This document is the operational standard for tests in this repository.
 3. `zig build test-suite -- args`: runs suite-backed tests with the explicit suite runner
 4. `zig build test-bin`: builds the suite test binary for debugger use
 
+Add `-Dwide_slots=true` to any of these to test the wide capture slot setting.
+
 ## Suite Runner Args
 
 Suite tests accept runtime args through the explicit suite runner:

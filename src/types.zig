@@ -3,7 +3,7 @@ const assert = std.debug.assert;
 
 const Diagnostics = @import("errors.zig").Diagnostics;
 const CaptureInfo = @import("CaptureInfo.zig");
-const Offset = @import("Program.zig").Offset;
+const Slot = @import("Program.zig").Slot;
 
 /// Options that control regex parsing and compilation.
 ///
@@ -86,11 +86,15 @@ pub const Input = struct {
     /// Require any match to begin at `start`.
     anchored: bool,
 
+    /// Asserts that the window lies within `haystack`. Panics if the window ends past
+    /// `Regex.max_haystack_len`.
     pub fn init(haystack: []const u8, opts: Options) Input {
         const end = opts.end orelse haystack.len;
         assert(opts.start <= end);
         assert(end <= haystack.len);
-        assert(end <= std.math.maxInt(Offset));
+        if (end > Slot.max_offset) {
+            @panic("search past Regex.max_haystack_len; build regex with wide_slots to lift it");
+        }
         return .{
             .haystack = haystack,
             .start = opts.start,
@@ -184,12 +188,12 @@ pub const Match = struct {
 /// To preserve capture data across later searches, use `copy(dest)`.
 /// `Captures` must not outlive the `Regex` instance where it came from.
 pub const Captures = struct {
-    slots: []const ?Offset,
+    slots: []const Slot,
     info: *const CaptureInfo,
 
     fn decode(self: Captures, index: usize) ?Match {
-        const start = self.slots[index * 2] orelse return null;
-        const end = self.slots[index * 2 + 1] orelse return null;
+        const start = self.slots[index * 2].offset() orelse return null;
+        const end = self.slots[index * 2 + 1].offset() orelse return null;
         return .{ .start = start, .end = end };
     }
 

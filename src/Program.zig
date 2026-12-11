@@ -71,11 +71,30 @@ pub const Index = u32;
 /// Typically Index and Length are used together as a `slice` into metadata arrays.
 pub const Length = u32;
 
-/// Position of a character into input `haystack`.
-/// It is sized as `u31` so `?Offset` fits in 32 bits for capture slot storage.
-/// Implementation note: If this turns out to be too restrictive, a sentinel offset value
-/// can be used instead.
-pub const Offset = u31;
+/// Set by the `wide_slots` build option, which trades capture speed for haystacks past
+/// 2^32 - 2 bytes.
+pub const wide_slots = @import("build_options").wide_slots;
+const SlotInt = if (wide_slots) usize else u32;
+
+/// A capture slot: the haystack offset where a group starts or ends, or `none` if the
+/// group did not take part. A slot holds 4 bytes, or a `usize` with `wide_slots`.
+pub const Slot = enum(SlotInt) {
+    none = std.math.maxInt(SlotInt),
+    _,
+
+    /// The largest offset a slot can hold, so the furthest a search window may end.
+    pub const max_offset: usize = std.math.maxInt(SlotInt) - 1;
+
+    /// `Input.init` panics on a window that ends past `max_offset`.
+    pub fn init(at: usize) Slot {
+        std.debug.assert(at <= max_offset);
+        return @fromBackingInt(@intCast(at));
+    }
+
+    pub fn offset(slot: Slot) ?usize {
+        return if (slot == .none) null else @backingInt(slot);
+    }
+};
 
 pub const StateId = State.Id;
 

@@ -8,6 +8,9 @@ pub const Diagnostics = errors.Diagnostics;
 const Program = @import("Program.zig");
 const types = @import("types.zig");
 pub const Input = types.Input;
+/// The longest haystack a search accepts, or the furthest its window may end: 2^32 - 2
+/// bytes, or `maxInt(usize) - 1` with the `wide_slots` build option. Searches panic past it.
+pub const max_haystack_len = Program.Slot.max_offset;
 pub const Span = types.Span;
 pub const CompileOptions = types.CompileOptions;
 pub const Match = types.Match;

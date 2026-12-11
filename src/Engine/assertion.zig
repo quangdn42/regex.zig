@@ -4,10 +4,9 @@ const expect = testing.expect;
 
 const Program = @import("../Program.zig");
 const Predicate = Program.State.Assertion.Predicate;
-const Offset = Program.Offset;
 const ascii = @import("./ascii.zig");
 
-pub fn assert(pred: Predicate, haystack: []const u8, at: Offset) bool {
+pub fn assert(pred: Predicate, haystack: []const u8, at: usize) bool {
     std.debug.assert(at <= haystack.len);
     return switch (pred) {
         .start_text => at == 0,
@@ -19,7 +18,7 @@ pub fn assert(pred: Predicate, haystack: []const u8, at: Offset) bool {
     };
 }
 
-fn isWordBoundary(haystack: []const u8, at: Offset) bool {
+fn isWordBoundary(haystack: []const u8, at: usize) bool {
     const left_is_word = at > 0 and ascii.isWordByte(haystack[at - 1]);
     const right_is_word = at < haystack.len and ascii.isWordByte(haystack[at]);
     return left_is_word != right_is_word;
@@ -49,9 +48,8 @@ test "line boundary symmetry across newline" {
     const want_end = [_]bool{ false, false, true, false, false, true };
 
     for (want_start, want_end, 0..) |exp_start, exp_end, at| {
-        const off: Offset = @intCast(at);
-        try expect(assert(.start_line, haystack, off) == exp_start);
-        try expect(assert(.end_line, haystack, off) == exp_end);
+        try expect(assert(.start_line, haystack, at) == exp_start);
+        try expect(assert(.end_line, haystack, at) == exp_end);
     }
 }
 
