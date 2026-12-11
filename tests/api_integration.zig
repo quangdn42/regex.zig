@@ -1177,6 +1177,27 @@ test "max_states limit" {
     }
 }
 
+test "VM memory limit" {
+    // 2^13 - 1 groups give each thread 2^14 capture slots. Each matcher then costs
+    // 2^18 + 28 bytes: an id and 2^14 eight-byte slots in both thread lists, and 20 bytes
+    // for its state. The other 2^14 states and the 2^14 scratch slots add 28 * 2^14, so
+    // 2^14 - 4 matchers need 2^32 - 2^17 - 112 bytes and one more needs 2^32 + 2^17 - 84.
+    var pattern: std.ArrayList(u8) = .empty;
+    defer pattern.deinit(gpa);
+    for (0..(1 << 13) - 1) |_| try pattern.appendSlice(gpa, "(a)");
+    // The groups' `a`s and the match state are the first 2^13 matchers.
+    try pattern.appendNTimes(gpa, 'b', (1 << 13) - 4);
+
+    // An accepted program goes on to allocate, which this allocator refuses.
+    const prog = try export_test.Compiler.compile(gpa, pattern.items, .{});
+    defer prog.deinit();
+    const vm = export_test.PikeVm.init(testing.failing_allocator, prog);
+    try expectError(error.OutOfMemory, vm);
+
+    try pattern.append(gpa, 'b');
+    try expectCompileDiag(pattern.items, .program_too_large);
+}
+
 fn expectCompileDiag(pattern: []const u8, expected: Diagnostics.Compile) !void {
     var diag: Diagnostics = undefined;
     try expectError(error.Compile, Regex.compile(gpa, pattern, .{ .diag = &diag }));

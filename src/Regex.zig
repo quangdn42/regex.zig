@@ -24,10 +24,14 @@ pub fn compile(gpa: Allocator, pattern: []const u8, options: CompileOptions) !Re
     const prog = try Compiler.compile(gpa, pattern, options);
     errdefer prog.deinit();
 
-    return .{
-        .prog = prog,
-        .engine = try .init(gpa, prog),
+    const engine: Engine = Engine.init(gpa, prog) catch |err| switch (err) {
+        error.ProgramTooLarge => {
+            if (options.diag) |diag| diag.* = .{ .compile = .program_too_large };
+            return error.Compile;
+        },
+        error.OutOfMemory => return error.OutOfMemory,
     };
+    return .{ .prog = prog, .engine = engine };
 }
 
 pub fn deinit(re: *Regex) void {

@@ -5,6 +5,7 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 
 const Program = @import("../Program.zig");
+const CaptureInfo = @import("../CaptureInfo.zig");
 const StateId = Program.StateId;
 const Offset = Program.Offset;
 const types = @import("../types.zig");
@@ -25,29 +26,34 @@ stack: EpsilonStack,
 buffer: []align(@alignOf(StateId)) u8,
 gpa: Allocator,
 
-pub fn init(gpa: Allocator, prog: *const Program) !Vm {
+pub fn init(gpa: Allocator, prog: *const Program) error{ OutOfMemory, ProgramTooLarge }!Vm {
     const state_count: u32 = @intCast(prog.states.len);
     const slot_count: u32 = @as(u32, prog.capture_info.count) * 2;
 
     // Every buffer holds items aligned like `StateId`, so they pack without padding and
-    // this sum is exactly what the inits below take.
+    // this sum is exactly what the inits below take. Counts fit u32, slots fit u17 and
+    // items take at most 2^4 bytes, so the sum stays below 2^55.
     comptime {
-        for ([_]type{ ?Offset, u32, EpsilonStack.Frame }) |T| {
+        assert(@bitSizeOf(@FieldType(CaptureInfo, "count")) <= 16);
+        for ([_]type{ StateId, ?Offset, u32, EpsilonStack.Frame }) |T| {
             assert(@alignOf(T) == @alignOf(StateId));
+            assert(@sizeOf(T) <= 1 << 4);
         }
     }
     const bytes = bytes: {
-        const states: usize = state_count;
-        const matchers: usize = prog.matcher_count;
-        const slots: usize = slot_count;
+        const states: u64 = state_count;
+        const matchers: u64 = prog.matcher_count;
+        const slots: u64 = slot_count;
         const thread_list = matchers * @sizeOf(StateId) +
             matchers * slots * @sizeOf(?Offset);
         break :bytes 2 * thread_list +
             states * (@sizeOf(u32) + @sizeOf(EpsilonStack.Frame)) +
             slots * @sizeOf(?Offset);
     };
+    // Need to be small enough for 32-bit targets.
+    if (bytes > std.math.maxInt(u32)) return error.ProgramTooLarge;
 
-    const buffer = try gpa.alignedAlloc(u8, .of(StateId), bytes);
+    const buffer = try gpa.alignedAlloc(u8, .of(StateId), @intCast(bytes));
     // The buffer fits exactly what the inits take, so an allocation failing from it is a
     // bug in `bytes`, not a lack of memory.
     errdefer unreachable;
@@ -333,6 +339,8 @@ const ThreadList = struct {
 
     const Count = u32;
 
+    /// `Vm.init` guarantees that `2 * matcher_count * slot_count * 8 byte` is below
+    /// 2^32 bytes, so `matcher_count * slot_count` stays below 2^28.
     fn init(gpa: Allocator, matcher_count: Count, slot_count: Count) !ThreadList {
         return .{
             .ids = try gpa.alloc(StateId, matcher_count),

@@ -47,6 +47,7 @@ pub const Diagnostics = union(enum) {
     pub const Compile = union(enum) {
         too_many_states: struct { limit: usize, count: usize },
         invalid_state_limit: usize,
+        /// Matching would need 4 GiB or more of memory.
         program_too_large,
         too_many_patterns,
         unsupported_feature,
