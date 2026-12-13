@@ -234,4 +234,6 @@ pub const Captures = struct {
         const index = self.info.indexOf(capture_name) orelse return null;
         return self.get(index);
     }
+
+    pub const expand = @import("replace.zig").expand;
 };

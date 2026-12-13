@@ -6,34 +6,31 @@ const CaptureInfo = @import("CaptureInfo.zig");
 pub const Replacer = union(enum) {
     template: []const u8,
     literal: []const u8,
-
-    // TODO: Add a callback variant
 };
 
-/// Write `replacement` to `writer`, expanding `$N`, `${N}`, `$name`, and
-/// `${name}` against `captures`.
+/// Writes only the expansion of `template` for this match to `writer`.
+/// Pass the full `haystack` searched, even for a search window.
 ///
-/// Missing and nonparticipating captures expand to empty. `$$` writes a literal
-/// `$`; a malformed reference (trailing `$`, `$-`, `${oops`) preserves its `$`
-/// literally and leaves the following bytes untouched.
-pub fn writeExpanded(
-    writer: *std.Io.Writer,
+/// `$0` expands to the whole match. Other decimal numbers without leading
+/// zeros refer to group indices; `$01` refers to the group named `01`.
+/// Unbraced references consume all following ASCII letters, digits and
+/// underscores. Use `${1}x` or `${name}x` to append a literal `x`.
+/// Missing and nonparticipating groups expand to empty.
+/// `$$` writes a literal `$`. A malformed reference keeps its `$`.
+pub fn expand(
     captures: Captures,
+    writer: *std.Io.Writer,
     haystack: []const u8,
-    replacement: []const u8,
+    template: []const u8,
 ) std.Io.Writer.Error!void {
-    var remaining = replacement;
+    var remaining = template;
     while (std.mem.findScalar(u8, remaining, '$')) |dollar| {
         try writer.writeAll(remaining[0..dollar]);
         remaining = remaining[dollar + 1 ..];
 
-        if (remaining.len == 0) {
+        if (std.mem.cutPrefix(u8, remaining, "$")) |rest| {
             try writer.writeByte('$');
-            return;
-        }
-        if (remaining[0] == '$') {
-            try writer.writeByte('$');
-            remaining = remaining[1..];
+            remaining = rest;
             continue;
         }
         const parsed = parseCaptureId(remaining) orelse {
@@ -41,7 +38,7 @@ pub fn writeExpanded(
             continue;
         };
         remaining = remaining[parsed.end..];
-        const span = if (parseUint(parsed.id)) |index|
+        const span = if (parseCaptureIndex(parsed.id)) |index|
             captures.get(index)
         else |err| switch (err) {
             error.InvalidCharacter => captures.name(parsed.id),
@@ -63,21 +60,18 @@ fn parseCaptureId(input: []const u8) ?struct { id: []const u8, end: usize } {
         return .{ .id = input[1..brace_end], .end = brace_end + 1 };
     }
     var end: usize = 0;
-    while (end < input.len and isValid(input[end])) {
+    while (end < input.len and isCaptureNameByte(input[end])) {
         end += 1;
     }
     if (end == 0) return null;
     return .{ .id = input[0..end], .end = end };
 }
 
-fn isValid(c: u8) bool {
-    return switch (c) {
-        '0'...'9', 'A'...'Z', 'a'...'z', '_' => true,
-        else => false,
-    };
+fn isCaptureNameByte(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
 }
 
-fn parseUint(input: []const u8) error{ InvalidCharacter, Overflow }!CaptureInfo.Index {
+fn parseCaptureIndex(input: []const u8) error{ InvalidCharacter, Overflow }!CaptureInfo.Index {
     if (input.len == 0 or (input.len > 1 and input[0] == '0')) {
         return error.InvalidCharacter;
     }
@@ -99,7 +93,7 @@ fn parseUint(input: []const u8) error{ InvalidCharacter, Overflow }!CaptureInfo.
 
 const testing = std.testing;
 
-test "parseRef" {
+test "parseCaptureId" {
     const Case = struct {
         template: []const u8,
         end: usize = 0,
@@ -142,7 +136,7 @@ test "parseRef" {
     }
 }
 
-test "parseUint" {
+test "parseCaptureIndex" {
     const valid = [_]struct { input: []const u8, expected: CaptureInfo.Index }{
         .{ .input = "0", .expected = 0 },
         .{ .input = "1", .expected = 1 },
@@ -150,13 +144,13 @@ test "parseUint" {
         .{ .input = "65535", .expected = 65535 },
     };
     for (valid) |tc| {
-        try testing.expectEqual(tc.expected, try parseUint(tc.input));
+        try testing.expectEqual(tc.expected, try parseCaptureIndex(tc.input));
     }
 
     for ([_][]const u8{ "", "01", "name", "1x", "1_2", "65536x", "999999999x" }) |input| {
-        try testing.expectError(error.InvalidCharacter, parseUint(input));
+        try testing.expectError(error.InvalidCharacter, parseCaptureIndex(input));
     }
     for ([_][]const u8{ "65536", "999999999" }) |input| {
-        try testing.expectError(error.Overflow, parseUint(input));
+        try testing.expectError(error.Overflow, parseCaptureIndex(input));
     }
 }

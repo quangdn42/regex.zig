@@ -17,8 +17,7 @@ pub const CompileOptions = types.CompileOptions;
 pub const Match = types.Match;
 pub const Captures = types.Captures;
 const iterator = @import("iterator.zig");
-const replace_mod = @import("replace.zig");
-pub const Replacer = replace_mod.Replacer;
+pub const Replacer = @import("replace.zig").Replacer;
 
 const Regex = @This();
 prog: *Program,
@@ -199,12 +198,8 @@ pub fn splitNIn(re: *Regex, input: Input, limit: usize) SplitNIterator {
 }
 
 /// Replaces the first leftmost match and writes the complete result to `writer`.
+/// Expands `$1` and `$name` in `replacement` as described by `Captures.expand`.
 /// Returns false without writing when there is no match.
-///
-/// `$N`, `${N}`, `$name`, and `${name}` expand capture groups. Missing or
-/// nonparticipating captures expand to empty, `$$` writes a literal `$`, and
-/// malformed references preserve their `$` literally. Numeric references are
-/// `0` or decimal numbers without leading zeros; other identifiers are names.
 pub fn replace(
     re: *Regex,
     writer: *std.Io.Writer,
@@ -231,7 +226,7 @@ pub fn replaceWith(
             const captures = re.findCaptures(haystack) orelse return false;
             const match_info = captures.span();
             try writer.writeAll(haystack[0..match_info.start]);
-            try replace_mod.writeExpanded(writer, captures, haystack, template);
+            try captures.expand(writer, haystack, template);
             try writer.writeAll(haystack[match_info.end..]);
         },
         .literal => |literal| {
@@ -261,7 +256,7 @@ pub fn replaceAlloc(
 }
 
 /// Replaces every successive non-overlapping match by expanding `replacement`
-/// as described by `replace`, then writes the complete result to `writer`.
+/// as described by `Captures.expand`, then writes the complete result to `writer`.
 /// Returns false without writing when there are no matches.
 pub fn replaceAll(
     re: *Regex,
@@ -291,13 +286,13 @@ pub fn replaceAllWith(
             const first = it.next() orelse return false;
             const first_span = first.span();
             try writer.writeAll(haystack[0..first_span.start]);
-            try replace_mod.writeExpanded(writer, first, haystack, template);
+            try first.expand(writer, haystack, template);
 
             var last_end = first_span.end;
             while (it.next()) |captures| {
                 const match_info = captures.span();
                 try writer.writeAll(haystack[last_end..match_info.start]);
-                try replace_mod.writeExpanded(writer, captures, haystack, template);
+                try captures.expand(writer, haystack, template);
                 last_end = match_info.end;
             }
             try writer.writeAll(haystack[last_end..]);
@@ -589,4 +584,25 @@ test "usage: replace" {
         try testing.expect(replaced);
         try testing.expectEqualStrings("17-July-2026", w.written());
     }
+}
+
+test "usage: custom replace with Captures.expand" {
+    const gpa = testing.allocator;
+    var re: Regex = try .compile(gpa, "(\\w+)=(\\d+)", .{});
+    defer re.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    const haystack = "a=1 b=2 c=3";
+    var it = re.findAllCaptures(haystack);
+    var last: usize = 0;
+    for (0..2) |_| {
+        const caps = it.next() orelse break;
+        const found = caps.span();
+        try out.writer.writeAll(haystack[last..found.start]);
+        try caps.expand(&out.writer, haystack, "$2=$1");
+        last = found.end;
+    }
+    try out.writer.writeAll(haystack[last..]);
+    try expectEqualStrings("1=a 2=b c=3", out.written());
 }

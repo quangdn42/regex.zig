@@ -130,6 +130,24 @@ const anchored = Regex.Input.init(haystack, .{ .start = 3, .anchored = true });
 const anchored_found = re.findIn(anchored);
 ```
 
+For custom replacements, `Captures.expand` writes just one match's replacement.
+With `(?<key>\w+)=(\d+)`, this loop rewrites only the two middle assignments,
+writing `a=1 2:b 3:c d=4` to `writer`:
+
+```zig
+const doc = "a=1 b=2 c=3 d=4";
+const input = Regex.Input.init(doc, .{ .start = 4, .end = 11 });
+var it = re.findAllCapturesIn(input);
+var last_end: usize = 0;
+while (it.next()) |caps| {
+    const found = caps.span();
+    try writer.writeAll(doc[last_end..found.start]);
+    try caps.expand(writer, doc, "$2:$key");
+    last_end = found.end;
+}
+try writer.writeAll(doc[last_end..]);
+```
+
 For unanchored searches, the engine also uses a small literal-prefix fast path
 when the pattern begins with a required literal byte.
 
