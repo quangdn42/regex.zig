@@ -222,10 +222,10 @@ pub fn replaceWith(
     haystack: []const u8,
     replacer: Replacer,
 ) std.Io.Writer.Error!bool {
-    switch (replacer) {
+    replacer: switch (replacer) {
         .template => |template| {
             if (std.mem.findScalar(u8, template, '$') == null) {
-                return re.replaceWith(writer, haystack, .{ .literal = template });
+                continue :replacer .{ .literal = template };
             }
             const captures = re.findCaptures(haystack) orelse return false;
             const match_info = captures.span();
@@ -250,7 +250,7 @@ pub fn replaceAlloc(
     gpa: Allocator,
     haystack: []const u8,
     replacement: []const u8,
-) Allocator.Error!?[]const u8 {
+) Allocator.Error!?[]u8 {
     var w: std.Io.Writer.Allocating = .init(gpa);
     defer w.deinit();
     const replaced = re.replace(&w.writer, haystack, replacement) catch
@@ -280,10 +280,10 @@ pub fn replaceAllWith(
     haystack: []const u8,
     replacer: Replacer,
 ) std.Io.Writer.Error!bool {
-    switch (replacer) {
+    replacer: switch (replacer) {
         .template => |template| {
             if (std.mem.findScalar(u8, template, '$') == null) {
-                return re.replaceAllWith(writer, haystack, .{ .literal = template });
+                continue :replacer .{ .literal = template };
             }
 
             var it = re.findAllCaptures(haystack);
@@ -326,7 +326,7 @@ pub fn replaceAllAlloc(
     gpa: Allocator,
     haystack: []const u8,
     replacement: []const u8,
-) Allocator.Error!?[]const u8 {
+) Allocator.Error!?[]u8 {
     var w: std.Io.Writer.Allocating = .init(gpa);
     defer w.deinit();
     const replaced = re.replaceAll(&w.writer, haystack, replacement) catch
