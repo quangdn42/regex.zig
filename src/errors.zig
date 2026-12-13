@@ -1,5 +1,8 @@
 pub const Span = @import("types.zig").Span;
 
+/// The error set of `Regex.compile`.
+pub const CompileError = error{ Parse, Compile, OutOfMemory };
+
 pub const Diagnostics = union(enum) {
     parse: Parse,
     compile: Compile,

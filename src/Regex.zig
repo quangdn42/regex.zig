@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const Compiler = @import("Compiler.zig");
 const Engine = @import("Engine.zig");
 const errors = @import("errors.zig");
+pub const CompileError = errors.CompileError;
 pub const Diagnostics = errors.Diagnostics;
 const Program = @import("Program.zig");
 const types = @import("types.zig");
@@ -23,7 +24,7 @@ const Regex = @This();
 prog: *Program,
 engine: Engine,
 
-pub fn compile(gpa: Allocator, pattern: []const u8, options: CompileOptions) !Regex {
+pub fn compile(gpa: Allocator, pattern: []const u8, options: CompileOptions) CompileError!Regex {
     const prog = try Compiler.compile(gpa, pattern, options);
     errdefer prog.deinit();
 

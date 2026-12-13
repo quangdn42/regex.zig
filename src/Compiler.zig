@@ -32,7 +32,11 @@ const Error = error{Compile} || Allocator.Error;
 
 /// Resources allocated are owned by Program after compilation is done, and caller is expected
 /// to call Program.deinit() to free them.
-pub fn compile(gpa: Allocator, pattern: []const u8, options: TopLevelOptions) !*Program {
+pub fn compile(
+    gpa: Allocator,
+    pattern: []const u8,
+    options: TopLevelOptions,
+) CompileError!*Program {
     const max_states = try getMaxState(options.limits.max_states, options.diag);
     var parser: Parser = .init(gpa, pattern, .{
         .max_repeat = options.limits.max_repeat,
@@ -1170,6 +1174,7 @@ const ByteRange = ranges_mod.ByteRange;
 const ScalarRange = ranges_mod.ScalarRange;
 const utf8 = @import("Compiler/utf8.zig");
 const errors = @import("errors.zig");
+const CompileError = errors.CompileError;
 const Diagnostics = errors.Diagnostics;
 const g = @import("program_graph.zig");
 const Vertex = g.Vertex;
