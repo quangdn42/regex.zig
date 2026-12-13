@@ -54,9 +54,12 @@ test "captures" {
     try expectEqual(ab_match, caps.get(1));
     try expectEqual(null, caps.get(2));
 
+    var short: [2]?Match = undefined;
+    try expectError(error.BufferTooSmall, caps.copy(&short));
+
     // Preserve capture data
     var buf: [3]?Match = @splat(null);
-    const copied = caps.copy(&buf);
+    const copied = try caps.copy(&buf);
 
     _ = re.find("no match here");
 

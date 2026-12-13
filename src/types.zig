@@ -212,16 +212,13 @@ pub const Captures = struct {
         return self.span().bytes(haystack);
     }
 
-    /// Copy all capture groups into `dest` and return the filled slice, to preserve
-    /// them across later searches.
-    ///
-    /// `dest.len` is assumed to be at least `len()`.
-    pub fn copy(self: Captures, dest: []?Match) []?Match {
+    /// Copies the groups into `dest` so they outlive later searches, and returns
+    /// `dest[0..len()]`. Returns `error.BufferTooSmall`, writing nothing, if `dest`
+    /// is shorter than `len()`.
+    pub fn copy(self: Captures, dest: []?Match) error{BufferTooSmall}![]?Match {
         const capture_count = self.len();
-        std.debug.assert(dest.len >= capture_count);
-        for (0..capture_count) |i| {
-            dest[i] = self.decode(i);
-        }
+        if (dest.len < capture_count) return error.BufferTooSmall;
+        for (dest[0..capture_count], 0..) |*group, i| group.* = self.decode(i);
         return dest[0..capture_count];
     }
 

@@ -509,7 +509,7 @@ test "usage: findAll iterates over all matches" {
 
         // Persist captures before the next next() call.
         var buf: [3]?Match = undefined;
-        const saved = c1.copy(&buf);
+        const saved = try c1.copy(&buf);
 
         const c2 = iter.next().?;
         try expectEqualStrings("56-78", c2.bytes(haystack));

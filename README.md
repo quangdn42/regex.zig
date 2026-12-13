@@ -101,7 +101,8 @@ locations.
 `findCaptures()` returns capture data from the most recent search on a `Regex`.
 That capture data becomes invalid after the next search on the same `Regex`.
 If you need it to survive later searches, copy it into your own storage with
-`Captures.copy(dest)` - see [examples](#examples).
+`Captures.copy(dest)` - see [examples](#examples). `copy` returns
+`error.BufferTooSmall` if `dest` has fewer than `re.captureCount()` entries.
 
 Use `findAll()` to iterate over the successive _non-overlapping_ match spans you would get
 from repeated `find()`. `findAllCaptures()` works similarly, but each match contains full
@@ -167,7 +168,7 @@ pub fn main() !void {
         std.debug.print("year: {s}\n", .{caps.get(3).?.bytes(haystack)});
 
         var buf: [8]?Regex.Match = undefined;
-        const stored = caps.copy(&buf);
+        const stored = try caps.copy(&buf);
 
         _ = re.find("something else");
         std.debug.print("copied full match: {s}\n", .{stored[0].?.bytes(haystack)});
