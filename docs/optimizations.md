@@ -15,7 +15,8 @@ algorithm that enables linear time matching guarantee.
 
 - Prefix skip: the compiler records whether every match begins at offset 0 (`^`) and with which byte. It reads only the states before the first branch, so `^a|^b` gets neither. A `^` program seeds threads only at offset 0, and whenever no thread is alive, a search skips to the next offset that holds the byte and can still be seeded.
 - Query-cost specialization: `match()` does no capture work, `find()` tracks only group 0, `findCaptures()` tracks all capture slots.
-- Reused thread lists: the Pike VM allocates thread storage once and swaps two lists per input byte.
+- Reused thread lists: `Regex.compile` allocates storage for two lists. Each search rotates
+  pointers to the lists so the VM doesn't copy both list headers on every input step.
 - Generation-based epsilon visitation: epsilon-closure clears are usually O(1), with full reset only on generation wraparound.
 
 ## Future explorations

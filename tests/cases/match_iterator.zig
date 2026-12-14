@@ -79,4 +79,14 @@ const cases = [_]harness.Case{
             &.{ .{ 2, 3 }, .{ 2, 3 } },
         }),
     },
+    .{
+        // The empty branch matches while both `b` threads are still queued, and the next
+        // step copies them over the row that held the match.
+        .name = "captures-match-outlives-its-row",
+        .pattern = "(a)(?:(b)bx|(b)by|())",
+        .haystack = "abbz",
+        .expected = .allCapt(&.{
+            &.{ .{ 0, 1 }, .{ 0, 1 }, null, null, .{ 1, 1 } },
+        }),
+    },
 };
