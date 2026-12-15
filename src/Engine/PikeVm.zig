@@ -75,6 +75,11 @@ pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
     const scratch = vm.scratchSlots(mode);
     @memset(scratch, .none);
 
+    // Only a fresh seed enters state 0. Each seed overwrites the match start,
+    // so we can skip both the visited check and the restore frame for this capture.
+    const start_capture = vm.prog.states[0].capture;
+    assert(start_capture.slot == 0);
+
     const prefix = vm.prog.prefix;
     // The last offset to seed a thread at. Assertions see the whole haystack, so an
     // anchored program matches only at offset 0, even in a window.
@@ -106,7 +111,8 @@ pub fn search(vm: *Vm, comptime mode: SearchMode, input: Input) ?mode.Result() {
                 break;
             }
         } else if (match == null and at <= last_seed) {
-            if (vm.stepThread(mode, current, next, 0, at, input, scratch, .seed)) {
+            if (mode != .presence) scratch[0] = .init(at);
+            if (vm.stepThread(mode, current, next, start_capture.out, at, input, scratch, .seed)) {
                 match = scratch;
             }
         }
@@ -163,7 +169,7 @@ fn matchValue(vm: *Vm, comptime mode: SearchMode, input: Input, slots: []const S
 
 /// Which buffer `slots` belongs to during `stepThread`.
 const SlotOwner = enum {
-    /// `scratch_slots`: reused across seeds, so writes are always undone on backtrack
+    /// `scratch_slots`: reused across seeds, so `stepThread` undoes its writes on backtrack
     /// and the buffer cannot be traded with `next.slots`.
     seed,
     /// `current.slots`: dead after this step, so writes are undone only for pending
