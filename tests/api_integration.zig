@@ -580,6 +580,7 @@ test "named capture metadata and lookup" {
         .{ .name = "b", .expected = 2 },
         .{ .name = "c", .expected = 4 },
         .{ .name = "missing", .expected = null },
+        .{ .name = "a\x00", .expected = null },
     };
     for (index_cases) |tc| {
         try expectEqual(tc.expected, re.captureIndex(tc.name));

@@ -72,9 +72,23 @@ fn ctx(self: *const CaptureInfo) hash_map.StringIndexContext {
     return .{ .bytes = &self.bytes };
 }
 
-fn adapter(self: *const CaptureInfo) hash_map.StringIndexAdapter {
+fn adapter(self: *const CaptureInfo) LookupAdapter {
     return .{ .bytes = &self.bytes };
 }
+
+/// `hash_map.StringIndexAdapter` without its assert that a key has no NUL. Lookups take
+/// any caller name, and one containing NUL simply matches no stored name.
+const LookupAdapter = struct {
+    bytes: *const std.ArrayList(u8),
+
+    pub fn eql(a: LookupAdapter, name: []const u8, offset: u32) bool {
+        return std.mem.eql(u8, name, std.mem.sliceTo(a.bytes.items[offset..], 0));
+    }
+
+    pub fn hash(_: LookupAdapter, name: []const u8) u64 {
+        return hash_map.hashString(name);
+    }
+};
 
 /// Returns the capture name for the given user-visible capture index, or null
 /// when the index is 0 or the capture is unnamed.
