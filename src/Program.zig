@@ -14,7 +14,7 @@ branches: []const State.Id,
 /// Owns the Program and the three slices above.
 gpa: std.mem.Allocator,
 
-/// Useful to determine the upper bound of allocated ThreadList size.
+/// The number of byte matchers, the `byte_range` and `sparse` states.
 matcher_count: u32,
 /// Lets a search skip offsets where no match can begin.
 prefix: Prefix,

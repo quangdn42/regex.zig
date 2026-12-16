@@ -187,7 +187,7 @@ const Capacity = struct {
     }
 
     /// The size of the buffer that `capacity` requires.
-    fn bufferLen(capacity: Capacity) usize {
+    fn bufferSize(capacity: Capacity) usize {
         // Per len + 1 pattern bytes, the bounds allow at most one frame, two nodes, one
         // class item and one entry in each of the three index lists. So the buffer is at
         // most `per_byte * (len + 1)` bytes, and `max_pattern_len` keeps that in `u32`.
@@ -212,7 +212,7 @@ fn reserve(p: *Parser, capacity: Capacity) Allocator.Error!void {
         for ([_]type{ Frame, Node, Class.Item, Node.Index }) |T| assert(@alignOf(T) == @alignOf(Node));
     }
 
-    p.buffer = try p.gpa.alignedAlloc(u8, .of(Node), capacity.bufferLen());
+    p.buffer = try p.gpa.alignedAlloc(u8, .of(Node), capacity.bufferSize());
 
     var rest: []u8 = p.buffer;
     p.stack = .initBuffer(carve(Frame, &rest, capacity.stack));

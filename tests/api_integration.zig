@@ -1182,18 +1182,17 @@ test "max_states limit" {
 }
 
 test "VM memory limit" {
-    // 2^13 - 1 groups give each thread 2^14 capture slots of w bytes, 4 or 8 with wide
-    // slots. Each matcher then costs 2^15 * w + 20 + w bytes: an id and a slot row in both
-    // thread lists, and a visit and an (8 + w)-byte frame for its state. The other 2^14
-    // states and the 2^14 scratch slots add (12 + 2w) * 2^14. So with w = 4, 2^15 - 9
-    // matchers need 2^32 - 2^16 - 216 bytes and one more needs 2^32 + 2^16 - 192; with
-    // w = 8, 2^14 - 4 matchers need 2^32 - 2^17 - 112 bytes and one more 2^32 + 2^17 - 84.
+    // Including group 0, each row has 2^14 slots of w bytes. Each byte matcher costs
+    // 2^15 * w + 20 + w bytes: an id and a row per list, a visit and an (8 + w)-byte frame.
+    // The 2^14 capture states and the match state need only a visit and frame each.
+    // Including the scratch row, the last pattern below 4 GiB leaves 65,736 bytes
+    // with 4-byte slots or 131,164 bytes with 8-byte slots, less than one more matcher.
+    const groups = (1 << 13) - 1;
     const matchers: usize = if (export_test.Program.wide_slots) (1 << 14) - 4 else (1 << 15) - 9;
     var pattern: std.ArrayList(u8) = .empty;
     defer pattern.deinit(gpa);
-    for (0..(1 << 13) - 1) |_| try pattern.appendSlice(gpa, "(a)");
-    // The groups' `a`s and the match state are the first 2^13 matchers.
-    try pattern.appendNTimes(gpa, 'b', matchers - (1 << 13));
+    for (0..groups) |_| try pattern.appendSlice(gpa, "(a)");
+    try pattern.appendNTimes(gpa, 'b', matchers - groups);
 
     // An accepted program goes on to allocate, which this allocator refuses.
     const prog = try export_test.Compiler.compile(gpa, pattern.items, .{});
