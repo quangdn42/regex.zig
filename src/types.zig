@@ -86,15 +86,13 @@ pub const Input = struct {
     /// Require any match to begin at `start`.
     anchored: bool,
 
-    /// Asserts that the window lies within `haystack`. Panics if the window ends past
-    /// `Regex.max_haystack_len`.
+    /// Asserts that the window lies within `haystack`. Panics if its end is `maxInt(usize)`.
     pub fn init(haystack: []const u8, opts: Options) Input {
         const end = opts.end orelse haystack.len;
         assert(opts.start <= end);
         assert(end <= haystack.len);
-        if (end > Slot.max_offset) {
-            @panic("search past Regex.max_haystack_len; build regex with wide_slots to lift it");
-        }
+        // Reserve the last offset for `Slot.none` and leave room for `end + 1`.
+        if (end == std.math.maxInt(usize)) @panic("search window end cannot be maxInt(usize)");
         return .{
             .haystack = haystack,
             .start = opts.start,

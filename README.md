@@ -66,26 +66,6 @@ exe.root_module.addImport("regex", regex_dep.module("regex"));
 
 The package name is `regex`, as declared in [build.zig.zon](build.zig.zon).
 
-### Haystack Length
-
-By default, searches record match and capture offsets as `u32`, which limits a haystack,
-or the end of a search window, to `Regex.max_haystack_len`: 2^32 - 2 bytes, just under
-4 GiB. A search past the limit panics in every build mode, so check the length of input
-that comes from outside your program. In return, the smaller offsets halve the memory
-for capture slots, which makes searches that track capture groups faster.
-
-If your haystacks may reach 4 GiB, for example in a grep-like tool that searches whole
-files, set the `wide_slots` option. It records offsets as `usize`, which lifts the limit
-and makes capture searches somewhat slower:
-
-```zig
-const regex_dep = b.dependency("regex", .{
-    .target = target,
-    .optimize = optimize,
-    .wide_slots = true,
-});
-```
-
 ## Choosing the Query API
 
 The three main search APIs do different amounts of work:
@@ -262,9 +242,7 @@ details:
 - `.limits.max_states` (default: compiler limit): most NFA states in the compiled program
 
 Patterns are also limited to 2^16 - 2 capturing groups and 2^22 bytes (4 MiB), and
-fail with `program_too_large` when matching them would need 4 GiB or more of memory
-on a 64-bit target. Every target with the same `wide_slots` setting accepts the same
-patterns.
+fail with `program_too_large` when matching them would need 4 GiB or more of memory.
 
 ## Documentation
 

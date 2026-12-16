@@ -9,13 +9,6 @@ pub fn build(b: *std.Build) void {
         "install-demo",
         "Install regex-demo to zig-out/bin",
     ) orelse false;
-    const options = b.addOptions();
-    options.addOption(bool, "wide_slots", b.option(
-        bool,
-        "wide_slots",
-        "Store match offsets as usize to allow haystacks of 4 GiB or more; slower capture searches",
-    ) orelse false);
-    const options_mod = options.createModule();
 
     // Public package module (what downstream users import as "regex").
     const regex_mod = b.addModule("regex", .{
@@ -23,7 +16,6 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    regex_mod.addImport("build_options", options_mod);
 
     // Demo executable. Built by default (`zig build`) but not installed.
     const demo_mod = b.createModule(.{
@@ -66,7 +58,6 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    export_test_mod.addImport("build_options", options_mod);
 
     // Unit tests rooted at `src/Regex.zig`.
     const unit_tests = b.addTest(.{

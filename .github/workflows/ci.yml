@@ -26,5 +26,3 @@ jobs:
         run: zig build check
       - name: Test
         run: zig build test
-      - name: Test wide slots
-        run: zig build test -Dwide_slots=true

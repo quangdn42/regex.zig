@@ -39,8 +39,8 @@ pub fn init(gpa: Allocator, prog: *const Program) error{ OutOfMemory, ProgramToo
     const a = fba.allocator();
 
     // Carve every slot array before the 4-aligned ones.
-    // `bufferSize` keeps `2 * matcher_count * slot_count` slots of at least 4 bytes
-    // below 2^32 bytes, so the product stays below 2^29.
+    // `bufferSize` budgets 8 bytes per slot in both lists, so each list has fewer
+    // than 2^28 slots.
     const row_slots = prog.matcher_count * slot_count;
     // `search` clears the scratch row and `enqueue` fills each thread's row before use.
     const slots_a = try a.alloc(Slot, row_slots);
@@ -401,10 +401,10 @@ const ThreadList = struct {
 /// lists, the scratch row, and one visited word and stack frame per state.
 ///
 /// Fails when the buffer would need 4 GiB or more with slots and frames at their 64-bit
-/// sizes. Counting those sizes on every target makes every target with the same
-/// `wide_slots` accept the same programs, and keeps the buffer addressable on 32-bit.
+/// sizes. This keeps the buffer addressable on 32-bit targets and lets all targets
+/// accept the same programs.
 fn bufferSize(prog: *const Program) error{ProgramTooLarge}!u32 {
-    const max_slot_size = if (Program.wide_slots) 8 else 4;
+    const max_slot_size = 8;
     // A frame's tag and slot index, plus the slot it restores.
     const max_frame_size = 8 + max_slot_size;
     comptime {

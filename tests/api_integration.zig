@@ -1182,13 +1182,12 @@ test "max_states limit" {
 }
 
 test "VM memory limit" {
-    // Including group 0, each row has 2^14 slots of w bytes. Each byte matcher costs
-    // 2^15 * w + 20 + w bytes: an id and a row per list, a visit and an (8 + w)-byte frame.
-    // The 2^14 capture states and the match state need only a visit and frame each.
-    // Including the scratch row, the last pattern below 4 GiB leaves 65,736 bytes
-    // with 4-byte slots or 131,164 bytes with 8-byte slots, less than one more matcher.
+    // The limit uses 64-bit sizes on every target. Including group 0, each row has
+    // 2^14 slots (128 KiB). Each byte matcher needs two rows, two ids, a visit and a
+    // frame (256 KiB + 28 bytes). The scratch row and the visits and frames for the
+    // 2^14 capture states and the match state leave room for exactly 2^14 - 4 matchers.
     const groups = (1 << 13) - 1;
-    const matchers: usize = if (export_test.Program.wide_slots) (1 << 14) - 4 else (1 << 15) - 9;
+    const matchers = (1 << 14) - 4;
     var pattern: std.ArrayList(u8) = .empty;
     defer pattern.deinit(gpa);
     for (0..groups) |_| try pattern.appendSlice(gpa, "(a)");
